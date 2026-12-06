@@ -744,3 +744,195 @@ func TestFindMainLandmarkAmbiguity(t *testing.T) {
 		t.Fatalf("findMainLandmark(nested) = (%v, %t), want (<main>, false)", got, idOnly)
 	}
 }
+
+// landmarkSections returns n hand-written sections, each a heading and one prose paragraph.
+func landmarkSections(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "<h2>Section %02d</h2><p>Paragraph %02d describes how the harbour pilots charted shifting sandbars every spring, logging depths, tide times, and buoy positions so that grain barges could reach the inner quay safely.</p>", i, i)
+	}
+	return b.String()
+}
+
+// languageDropdown returns a CSS-only language menu with n hreflang links, shaped like an interlanguage switcher.
+func languageDropdown(n int) string {
+	var b strings.Builder
+	b.WriteString(`<div id="lang-btn" class="dropdown lang-portlet"><input type="checkbox" id="lang-btn-checkbox" role="button" aria-label="Go to an article in another language">`)
+	fmt.Fprintf(&b, `<label for="lang-btn-checkbox" aria-hidden="true">%d languages</label><div class="dropdown-content"><ul>`, n)
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, `<li class="interlanguage-link"><a href="https://x%02d.example.org/wiki/Harbour" hreflang="x%02d" lang="x%02d">Language name %02d</a></li>`, i, i, i, i)
+	}
+	b.WriteString(`</ul></div></div>`)
+	return b.String()
+}
+
+const harbourLead = "Saltmarsh Harbour is a tidal port on a sheltered estuary whose quays, warehouses, and pilot station grew around a medieval ferry crossing."
+
+// TestMainLandmarkSkipsLanguageMenu checks that a language menu in the header of a <main> landmark does not become the
+// start of the Markdown. The article must start with its lead, not with 60 language links.
+func TestMainLandmarkSkipsLanguageMenu(t *testing.T) {
+	t.Parallel()
+	page := `<html lang="en"><head><title>Saltmarsh Harbour - Example Encyclopedia</title></head><body>` +
+		`<header><nav><a href="/">Main page</a><a href="/random">Random article</a></nav></header>` +
+		`<main id="content">` +
+		`<header class="page-titlebar"><h1>Saltmarsh Harbour</h1>` + languageDropdown(60) + `</header>` +
+		`<div class="page-toolbar"><nav aria-label="Namespaces"><ul><li><a href="/wiki/Harbour">Article</a></li><li><a href="/wiki/Talk:Harbour">Talk</a></li></ul></nav></div>` +
+		`<div id="bodyContent"><div class="parser-output">` +
+		`<p>` + harbourLead + `</p>` + landmarkSections(20) +
+		`</div></div></main></body></html>`
+	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: []byte(page)}, Options{OnlyMainContent: true})
+	mustNotContain(t, "Markdown", res.Markdown, []string{"Language name 01", "Language name 60"})
+	mustContain(t, "Markdown", res.Markdown, []string{harbourLead, "Paragraph 01 describes", "Paragraph 20 describes"})
+	if i := strings.Index(res.Markdown, harbourLead); i > 300 {
+		t.Fatalf("lead paragraph starts at byte %d, want within the first 300 bytes:\n%.600s", i, res.Markdown)
+	}
+}
+
+// TestMainLandmarkIgnoresNonProseLoss checks that readability's article is kept when the landmark only adds a short
+// hatnote and a block of short fact cells. Taking the whole landmark would add 40 fact cells for one sentence.
+func TestMainLandmarkIgnoresNonProseLoss(t *testing.T) {
+	t.Parallel()
+	var facts strings.Builder
+	facts.WriteString(`<div class="related-facts">`)
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&facts, `<div class="fact"><span>Fact label %02d</span> <span>%d units</span></div>`, i, i*37)
+	}
+	facts.WriteString(`</div>`)
+	page := `<html lang="en"><head><title>Saltmarsh Harbour</title></head><body>` +
+		`<main>` +
+		`<h1>Saltmarsh Harbour</h1>` +
+		`<div class="hatnote">This article is about the estuary port. For the fishing village of the same name, see <a href="/wiki/Saltmarsh_village">Saltmarsh (village)</a>.</div>` +
+		facts.String() +
+		`<article><p>` + harbourLead + `</p>` + landmarkSections(20) + `</article>` +
+		`</main></body></html>`
+	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: []byte(page)}, Options{OnlyMainContent: true})
+	mustContain(t, "Markdown", res.Markdown, []string{harbourLead, "Paragraph 20 describes"})
+	mustNotContain(t, "Markdown", res.Markdown, []string{"Fact label 01", "Fact label 40"})
+}
+
+// TestMainLandmarkRestoresShortIntroOfLongArticle checks that the one-sentence description under the title of a long
+// article comes back when readability drops it. The gain is under 100 runes, so a fixed absolute threshold misses it.
+func TestMainLandmarkRestoresShortIntroOfLongArticle(t *testing.T) {
+	t.Parallel()
+	const intro = "Limit the memory and processor time that each worker process may consume on a host."
+	page := `<html lang="en"><head><title>Worker resource limits</title></head><body>` +
+		`<header><nav><a href="/">Docs home</a></nav></header>` +
+		`<main id="main-content"><header class="reading-header"><h1>Worker resource limits</h1><p class="reading-description">` + intro + `</p></header>` +
+		`<article>` + landmarkSections(40) + `</article></main></body></html>`
+	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: []byte(page)}, Options{OnlyMainContent: true})
+	mustContain(t, "Markdown", res.Markdown, []string{intro, "Paragraph 40 describes"})
+}
+
+// TestCloneCleaningChromeDropsLinkMenus checks which lists and language menus the cleaned landmark drops: a table of
+// contents of anchors and a language switcher go, while a list of steps with prose and a short list of links stay.
+func TestCloneCleaningChromeDropsLinkMenus(t *testing.T) {
+	t.Parallel()
+	var toc, steps, short strings.Builder
+	toc.WriteString(`<ul class="toc">`)
+	steps.WriteString(`<ol class="steps">`)
+	short.WriteString(`<ul class="see-also">`)
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&toc, `<li><a href="#s%02d">Section %02d</a></li>`, i, i)
+		fmt.Fprintf(&steps, `<li>Open the valve chamber and record the pressure reading before you continue with <a href="#step%02d">step %02d</a>.</li>`, i+1, i+1)
+	}
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&short, `<li><a href="/wiki/T%d">Topic %d</a></li>`, i, i)
+	}
+	short.WriteString(`</ul>`)
+	toc.WriteString(`</ul>`)
+	steps.WriteString(`</ol>`)
+	main := parseGuardBody(t, `<body><main>`+toc.String()+steps.String()+short.String()+languageDropdown(6)+`</main></body>`)
+	lm, _ := findMainLandmark(main)
+	if lm == nil {
+		t.Fatal("no landmark")
+	}
+	text := textOf(cloneCleaningChrome(lm))
+	for _, gone := range []string{"Section 01", "Language name 01"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("cleaned landmark still holds %q", gone)
+		}
+	}
+	for _, kept := range []string{"Open the valve chamber", "Topic 1"} {
+		if !strings.Contains(text, kept) {
+			t.Errorf("cleaned landmark lost %q", kept)
+		}
+	}
+}
+
+// TestCloneCleaningChromeKeepsHeadingBesideLanguageMenu checks that a title sharing its header with a language menu
+// survives the cleaning, while the menu goes.
+func TestCloneCleaningChromeKeepsHeadingBesideLanguageMenu(t *testing.T) {
+	t.Parallel()
+	main := parseGuardBody(t, `<body><main><header class="titlebar"><h1>Titlebar heading</h1>`+languageDropdown(6)+`</header>`+
+		`<p>`+harbourLead+`</p></main></body>`)
+	lm, _ := findMainLandmark(main)
+	if lm == nil {
+		t.Fatal("no landmark")
+	}
+	text := textOf(cloneCleaningChrome(lm))
+	if !strings.Contains(text, "Titlebar heading") {
+		t.Errorf("cleaned landmark lost the heading beside the menu")
+	}
+	if strings.Contains(text, "Language name 01") {
+		t.Errorf("cleaned landmark still holds the language menu")
+	}
+}
+
+// TestUseMainLandmarkDecisions checks the landmark replacement rule at its boundaries. lm and art are the visible rune
+// counts of the cleaned landmark and of readability's article, and prose is the dropped prose the rule may ask for.
+func TestUseMainLandmarkDecisions(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		lm     int
+		art    int
+		prose  int
+		idOnly bool
+		want   bool
+	}{
+		{name: "gain of 49 is too small", lm: 1000, art: 951, prose: 500, want: false},
+		{name: "gain of 50 with 50 dropped prose is replaced", lm: 1000, art: 950, prose: 50, want: true},
+		{name: "gain of 50 with 49 dropped prose stays", lm: 1000, art: 950, prose: 49, want: false},
+		{name: "#main kept at 85% stays", lm: 1000, art: 850, prose: 500, idOnly: true, want: false},
+		{name: "#main kept at 84% is replaced", lm: 1000, art: 840, prose: 500, idOnly: true, want: true},
+		{name: "article kept under 15% is replaced", lm: 1000, art: 140, prose: 0, want: true},
+		{name: "partial article with 9% dropped prose stays", lm: 1000, art: 590, prose: 37, want: false},
+		{name: "partial article with 11% dropped prose is replaced", lm: 1000, art: 590, prose: 46, want: true},
+		{name: "article kept at 61% needs 50 dropped prose", lm: 1000, art: 610, prose: 46, want: false},
+		{name: "extra non-prose of 500 is tolerated", lm: 2000, art: 1440, prose: 60, want: true},
+		{name: "extra non-prose of 501 is not", lm: 2000, art: 1439, prose: 60, want: false},
+		{name: "dropped prose under 50 is not enough", lm: 2000, art: 1400, prose: 49, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := useMainLandmark(tt.lm, tt.art, tt.idOnly, func() int { return tt.prose })
+			if got != tt.want {
+				t.Fatalf("useMainLandmark(%d, %d, idOnly=%t, prose=%d) = %t, want %t", tt.lm, tt.art, tt.idOnly, tt.prose, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDroppedProseRunes checks which landmark text counts as dropped prose. A paragraph readability left out counts;
+// a heading, a short note, a block mostly made of links, a block under a link, a hidden block, and a paragraph that
+// the article keeps do not.
+func TestDroppedProseRunes(t *testing.T) {
+	t.Parallel()
+	const intro = "Dropped intro paragraph describes the harbour pilots and their charts of shifting sandbars."
+	const kept = "Kept paragraph appears in the article with the same wording as the landmark copy."
+	const card = "Card paragraph sits wholly inside a link and so is navigation rather than prose text here."
+	landmark := parseGuardBody(t, `<body><main>`+
+		`<h2>Dropped heading that is long enough to count as prose if headings were prose blocks</h2>`+
+		`<p>`+intro+`</p>`+
+		`<p>`+kept+`</p>`+
+		`<p>Short note.</p>`+
+		`<p><a href="/history">Read the full history of the harbour and the pilot charts for every spring season</a> and more.</p>`+
+		`<a href="/card"><p>`+card+`</p></a>`+
+		`<div hidden><p>Hidden paragraph with enough words to count if it were visible, which it is not at all.</p></div>`+
+		`</main></body>`)
+	article := parseGuardBody(t, `<body><article><p>`+kept+`</p></article></body>`)
+	if got, want := droppedProseRunes(landmark, article), nonSpaceRunes(intro); got != want {
+		t.Fatalf("droppedProseRunes = %d, want %d (the dropped intro only)", got, want)
+	}
+}
