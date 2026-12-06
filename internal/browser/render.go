@@ -816,7 +816,8 @@ func (b *chromeBrowser) Render(ctx context.Context, req RenderRequest) (*RenderR
 	if err != nil {
 		return nil, renderFailure(ctx, b.rootCtx, err, "read location")
 	}
-	if host, code, ok := b.blocks.since(st.documentHosts(), started); ok {
+	doc, hasDoc := st.committedDocument()
+	if host, code, ok := b.blocks.since(st.documentHosts(), started); ok && blockFailsRender(code, finalURL, doc, hasDoc) {
 		return nil, blockedError(host, code)
 	}
 	if isErrorPage(finalURL) {
@@ -824,7 +825,7 @@ func (b *chromeBrowser) Render(ctx context.Context, req RenderRequest) (*RenderR
 	}
 
 	result := &RenderResult{FinalURL: finalURL}
-	if doc, ok := st.committedDocument(); ok {
+	if hasDoc {
 		result.StatusCode = int(doc.status)
 		result.ContentType = doc.contentType
 	}
@@ -974,6 +975,17 @@ func blockedError(host string, code rcerr.Code) error {
 		return rcerr.New(code, fmt.Sprintf("navigation to %s failed: could not connect", host))
 	}
 	return rcerr.New(code, fmt.Sprintf("navigation to %s was refused by the browser proxy", host))
+}
+
+// blockFailsRender reports whether a proxy block record for a document host should fail a render after settle.
+// Security and egress refusals always fail closed. A dial failure (FETCH_FAILED) only fails the render when the main
+// frame did not commit a normal document (browser error page, no committed response, or the proxy's 502 error reply),
+// so a failed subresource dial to the same host cannot abort a page that already committed.
+func blockFailsRender(code rcerr.Code, finalURL string, doc docResponse, hasDoc bool) bool {
+	if code != rcerr.CodeFetchFailed {
+		return true
+	}
+	return isErrorPage(finalURL) || !hasDoc || doc.status == http.StatusBadGateway
 }
 
 // isErrorPage reports whether a final URL is the browser's own error page, which a failed navigation leaves in the tab.

@@ -1418,3 +1418,23 @@ func TestIntegrationSettleWaitsForDeferredScript(t *testing.T) {
 		t.Fatalf("HTML lacks content written by the 800 ms script: %q", res.HTML)
 	}
 }
+
+// TestIntegrationSubresourceFetchFailedOnDocumentHostDoesNotFailRender checks that a failed subresource connection
+// to the same host as a committed 200 document (for example, an HTTPS or different-port fetch to a closed port)
+// does not abort the render with FETCH_FAILED.
+func TestIntegrationSubresourceFetchFailedOnDocumentHostDoesNotFailRender(t *testing.T) {
+	closed := closedLoopbackPort(t)
+	srv, _ := startSite(t, map[string]string{
+		"/": `<html><head><title>Same Host Subresource</title></head><body><p>committed document ok</p>` +
+			`<script>fetch("https://` + closed + `/api").catch(() => {});</script></body></html>`,
+	})
+	p := newIntegrationPoolConfig(t, PoolConfig{Dialer: pageDialer(), IdleTimeout: time.Hour})
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", Timeout: 60 * time.Second})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("StatusCode = %d, want 200", res.StatusCode)
+	}
+	if !strings.Contains(res.HTML, "committed document ok") {
+		t.Fatalf("HTML lacks committed body: %q", res.HTML)
+	}
+}

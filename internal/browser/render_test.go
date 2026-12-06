@@ -1019,3 +1019,39 @@ func TestTabStatePendingTracksScriptRequests(t *testing.T) {
 		t.Fatalf("pendingCount() after both scripts settled = %d, want 0", got)
 	}
 }
+
+// TestBlockFailsRender checks that SSRF and egress refusals always fail closed, while a FETCH_FAILED proxy record fails
+// the render only when the main frame did not commit a normal document.
+func TestBlockFailsRender(t *testing.T) {
+	t.Parallel()
+
+	okDoc := docResponse{url: "http://site.example/", status: 200, contentType: "text/html"}
+	proxyErrDoc := docResponse{url: "http://site.example/", status: 502, contentType: "text/plain; charset=utf-8"}
+	notFoundDoc := docResponse{url: "http://site.example/", status: 404, contentType: "text/html"}
+
+	tests := []struct {
+		name     string
+		code     rcerr.Code
+		finalURL string
+		doc      docResponse
+		hasDoc   bool
+		want     bool
+	}{
+		{name: "SSRF refusal always fails closed", code: rcerr.CodeSSRFBlocked, finalURL: "http://site.example/", doc: okDoc, hasDoc: true, want: true},
+		{name: "egress refusal always fails closed", code: rcerr.CodeEgressUnavailable, finalURL: "http://site.example/", doc: okDoc, hasDoc: true, want: true},
+		{name: "fetch failed on chrome error page fails", code: rcerr.CodeFetchFailed, finalURL: "chrome-error://chromewebdata/", doc: okDoc, hasDoc: true, want: true},
+		{name: "fetch failed without committed document fails", code: rcerr.CodeFetchFailed, finalURL: "http://site.example/", hasDoc: false, want: true},
+		{name: "fetch failed on proxy 502 reply fails", code: rcerr.CodeFetchFailed, finalURL: "http://site.example/", doc: proxyErrDoc, hasDoc: true, want: true},
+		{name: "fetch failed after committed 200 does not fail", code: rcerr.CodeFetchFailed, finalURL: "http://site.example/", doc: okDoc, hasDoc: true, want: false},
+		{name: "fetch failed after committed 404 does not fail", code: rcerr.CodeFetchFailed, finalURL: "http://site.example/", doc: notFoundDoc, hasDoc: true, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := blockFailsRender(tt.code, tt.finalURL, tt.doc, tt.hasDoc); got != tt.want {
+				t.Fatalf("blockFailsRender(%s, %q, status=%d, hasDoc=%t) = %t, want %t", tt.code, tt.finalURL, tt.doc.status, tt.hasDoc, got, tt.want)
+			}
+		})
+	}
+}
