@@ -618,3 +618,129 @@ func TestUnlinkAnchorsWithoutHref(t *testing.T) {
 		t.Fatalf("rendered %s, want it to contain %s", buf.String(), want)
 	}
 }
+
+// TestMainLandmarkPreservesDroppedProse checks that OnlyMainContent preserves real prose inside a single semantic
+// main landmark (<main>, [role="main"], or #main) when readability drops sibling blocks, multi-column sections, or
+// wrappers matching unlikely-candidate class names, while still stripping internal navigation, sidebars, footers,
+// and hidden elements.
+func TestMainLandmarkPreservesDroppedProse(t *testing.T) {
+	t.Parallel()
+
+	longSection := strings.Repeat("<p>Detailed reference prose explaining configuration directives, expiration headers, and cache revalidation rules in depth for operators.</p>", 8)
+
+	tests := []struct {
+		name     string
+		page     string
+		contains []string
+		missing  []string
+	}{
+		{
+			name: "sibling intro block inside main survives sibling scoring",
+			page: `<html><head><title>Caching Reference</title></head><body>` +
+				`<header><nav><a href="/">Home</a><a href="/docs">Docs</a></nav></header>` +
+				`<main>` +
+				`<nav aria-label="Breadcrumb"><a href="/docs">Docs</a> / Caching</nav>` +
+				`<div class="layout-header"><h1>Caching Reference</h1>` +
+				`<p>Shared proxies store reusable responses so downstream clients avoid redundant origin transfers across long-lived sessions.</p></div>` +
+				`<article><h2>Directives</h2>` + longSection + `</article>` +
+				`<aside><p>Sidebar promo links</p></aside>` +
+				`<footer><p>Page last modified</p></footer>` +
+				`<div hidden><p>Hidden drawer text</p></div>` +
+				`<select><option>Version 1</option><option>Version 2</option></select>` +
+				`</main></body></html>`,
+			contains: []string{
+				"Shared proxies store reusable responses so downstream clients avoid redundant origin transfers",
+				"Detailed reference prose explaining configuration directives",
+			},
+			missing: []string{"Sidebar promo links", "Page last modified", "Hidden drawer text", "Version 1"},
+		},
+		{
+			name: "multi-column portal layout inside main keeps sibling panels",
+			page: `<html><head><title>Encyclopedia Portal</title></head><body>` +
+				`<nav><a href="/about">About</a></nav>` +
+				`<main>` +
+				`<div class="portal-left"><h2>Featured Entry</h2>` +
+				`<p>The coastal observatory recorded tidal heights across three centuries using brass tide gauges anchored to granite piers along the northern strait.</p></div>` +
+				`<div class="portal-right"><h2>Current Dispatches</h2>` + longSection + `</div>` +
+				`</main></body></html>`,
+			contains: []string{
+				"coastal observatory recorded tidal heights across three centuries",
+				"Detailed reference prose explaining configuration directives",
+			},
+			missing: []string{"About"},
+		},
+		{
+			name: "unlikely-candidate wrapper inside main is not gutted",
+			page: `<html><head><title>Orbital Flight</title></head><body>` +
+				`<header><nav><a href="/missions">Missions</a></nav></header>` +
+				`<main>` +
+				`<div class="banner-promo-header"><h1>Orbital Flight Two</h1>` +
+				`<p>Four crew members will travel around the lunar far side on a ten-day trajectory testing life support, navigation, and deep-space communications.</p>` +
+				`<p>Telemetry relays will validate optical links back to ground stations before splashdown in the Pacific recovery zone.</p></div>` +
+				`<section><h2>Mission Updates</h2>` + longSection + `</section>` +
+				`</main></body></html>`,
+			contains: []string{
+				"Four crew members will travel around the lunar far side",
+				"Telemetry relays will validate optical links back to ground stations",
+			},
+			missing: []string{"Missions"},
+		},
+		{
+			name: "multi-section manual inside #main keeps preamble and sibling sections",
+			page: `<html><head><title>tool-rebase Manual</title></head><body>` +
+				`<aside class="site-nav"><a href="/docs">All manuals</a></aside>` +
+				`<div id="main">` +
+				`<div class="sect1"><h2>NAME</h2><div class="sectionbody"><p>tool-rebase - Reapply local commits on top of another base branch tip cleanly, preserving linear history across feature branches.</p>` +
+				`<p>When upstream diverges, each local patch is replayed sequentially onto the target commit and conflicts pause for resolution.</p></div></div>` +
+				`<div class="sect1"><h2>DESCRIPTION</h2><div class="sectionbody"><div class="details">` + longSection + `</div></div></div>` +
+				`<div role="complementary"><p>Related manual links</p></div>` +
+				`</div></body></html>`,
+			contains: []string{
+				"Reapply local commits on top of another base branch tip cleanly",
+				"Detailed reference prose explaining configuration directives",
+			},
+			missing: []string{"All manuals", "Related manual links"},
+		},
+		{
+			name: "role=main landmark behaves like main element",
+			page: `<html><head><title>ARIA Main</title></head><body>` +
+				`<header><nav><a href="/home">Site Home</a></nav></header>` +
+				`<div role="main">` +
+				`<div class="lead"><h1>Specification Overview</h1><p>This specification defines the wire protocol framing, stream multiplexing, and flow control rules shared by clients and servers.</p></div>` +
+				`<article><h2>Frames</h2>` + longSection + `</article>` +
+				`<nav aria-label="In-page"><a href="#top">Jump to top</a></nav>` +
+				`</div></body></html>`,
+			contains: []string{
+				"defines the wire protocol framing, stream multiplexing, and flow control rules",
+				"Detailed reference prose explaining configuration directives",
+			},
+			missing: []string{"Site Home", "Jump to top"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: []byte(tt.page)}, Options{OnlyMainContent: true})
+			mustContain(t, "Markdown", res.Markdown, tt.contains)
+			mustNotContain(t, "Markdown", res.Markdown, tt.missing)
+		})
+	}
+}
+
+// TestFindMainLandmarkAmbiguity checks that multiple <main> landmarks return nil rather than picking one arbitrarily,
+// and that a nested <main> wins over an enclosing #main wrapper.
+func TestFindMainLandmarkAmbiguity(t *testing.T) {
+	t.Parallel()
+
+	multi := parseGuardBody(t, `<body><main><p>first</p></main><main><p>second</p></main></body>`)
+	if got, _ := findMainLandmark(multi); got != nil {
+		t.Fatalf("findMainLandmark(two mains) = <%s>, want nil", got.Data)
+	}
+
+	nested := parseGuardBody(t, `<body><div id="main"><header>top</header><main><p>inner</p></main></div></body>`)
+	got, idOnly := findMainLandmark(nested)
+	if got == nil || got.Data != "main" || idOnly {
+		t.Fatalf("findMainLandmark(nested) = (%v, %t), want (<main>, false)", got, idOnly)
+	}
+}

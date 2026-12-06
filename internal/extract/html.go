@@ -101,7 +101,11 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 		content = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	}
 	if opts.OnlyMainContent {
-		if article, ok := mainContent(root, doc.URL); ok {
+		article, ok := mainContent(root, doc.URL)
+		if landmark, use := preferMainLandmark(content, article, ok, res.Metadata.Title); use {
+			article, ok = landmark, true
+		}
+		if ok {
 			content = applyMainContentGuard(content, article, &res.Metadata)
 		} else {
 			res.Metadata.MainContentFallback = true
