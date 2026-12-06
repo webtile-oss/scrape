@@ -1,6 +1,7 @@
 package escalate
 
 import (
+	"bytes"
 	"errors"
 	"net/url"
 	"strings"
@@ -35,12 +36,18 @@ var analyticsHostSuffixes = []string{
 type htmlFacts struct {
 	// visibleRunes counts non-whitespace runes in visible body text, capped at visibleTextTarget.
 	visibleRunes int
+	// contentRunes counts non-whitespace visible runes outside page chrome (header, nav, footer, aside, dialog,
+	// navigation/banner/contentinfo/dialog ARIA landmarks), hidden subtrees, and select/datalist option lists,
+	// capped at visibleTextTarget.
+	contentRunes int
 	// metaRefresh is set by a <meta http-equiv="refresh"> element whose content names a redirect target.
 	metaRefresh bool
 	// noscriptJS is set when <noscript> text asks for JavaScript.
 	noscriptJS bool
 	// emptyRoot is set when an SPA root element or <app-root> has no children and no text.
 	emptyRoot bool
+	// emptyMain is set when a visible <main> or [role="main"] landmark contains no non-whitespace content text.
+	emptyMain bool
 	// externalScript is set by a <script> element with a src attribute that is not an analytics host.
 	externalScript bool
 	// inlineScriptBytes is the text length of <script> elements without a src attribute.
@@ -56,13 +63,15 @@ type htmlFacts struct {
 //
 // Visible text is text outside title, style, script, noscript, and template content. A token longer than
 // maxTokenBytes ends the scan and sets truncated. Text in that token counts only up to the cap, and a comment or tag
-// in that token is dropped. A root element still open at a truncation is not empty, because its content may follow.
+// in that token is dropped. A root or main element still open at a truncation is not empty, because its content may
+// follow.
 func scanHTML(body string) htmlFacts {
 	z := html.NewTokenizer(strings.NewReader(body))
 	z.SetMaxBuf(maxTokenBytes)
 	var s htmlScanner
 	for {
-		switch z.Next() {
+		tt := z.Next()
+		switch tt {
 		case html.ErrorToken:
 			if errors.Is(z.Err(), html.ErrBufferExceeded) {
 				s.facts.truncated = true
@@ -71,11 +80,14 @@ func scanHTML(body string) htmlFacts {
 			if s.rootOpen {
 				s.facts.emptyRoot = true
 			}
+			if s.mainDepth > 0 && !s.mainHasText {
+				s.facts.emptyMain = true
+			}
 			return s.facts
 		case html.TextToken:
 			s.text(z.Raw())
 		case html.StartTagToken, html.SelfClosingTagToken:
-			s.startTag(z)
+			s.startTag(z, tt == html.SelfClosingTagToken)
 		case html.EndTagToken:
 			s.endTag(z)
 		}
@@ -93,8 +105,22 @@ type htmlScanner struct {
 	inTitle          bool
 	noscriptDepth    int
 	templateDepth    int
+	// skipTag and skipDepth track the outermost open non-content subtree (page chrome, hidden element, or form list).
+	// Tracking only the outermost element's tag name keeps state O(1) and prevents unclosed inner tags (such as
+	// unclosed <nav> elements inside <aside>) from leaking past the enclosing element's end tag.
+	skipTag   string
+	skipDepth int
+	mainTag   string
+	mainDepth int
+	// mainHasText records whether the currently open main landmark has seen any non-whitespace content rune.
+	mainHasText bool
 	// rootOpen is set by an SPA root start tag until its first child element or text.
 	rootOpen bool
+}
+
+// inNonContent reports whether the scanner is currently inside page chrome, a hidden subtree, or a form list.
+func (s *htmlScanner) inNonContent() bool {
+	return s.skipDepth > 0
 }
 
 // text handles a text token.
@@ -120,15 +146,27 @@ func (s *htmlScanner) text(raw []byte) {
 		return
 	}
 	s.facts.visibleRunes += countNonSpace(raw, visibleTextTarget-s.facts.visibleRunes)
+	if !s.inNonContent() {
+		if need := visibleTextTarget - s.facts.contentRunes; need > 0 {
+			added := countNonSpace(raw, need)
+			s.facts.contentRunes += added
+			if added > 0 && s.mainDepth > 0 {
+				s.mainHasText = true
+			}
+		} else if s.mainDepth > 0 && !s.mainHasText && countNonSpace(raw, 1) > 0 {
+			s.mainHasText = true
+		}
+	}
 }
 
 // startTag handles a start or self-closing start tag.
-func (s *htmlScanner) startTag(z *html.Tokenizer) {
+func (s *htmlScanner) startTag(z *html.Tokenizer, selfClosing bool) {
 	name, hasAttr := z.TagName()
 	tag := string(name)
 	s.rootOpen = false
 
 	var rootID, hasSrc, httpEquivRefresh, contentRedirects bool
+	var hiddenAttr, roleMain, roleChrome bool
 	var src, scriptType string
 	for hasAttr {
 		var key, val []byte
@@ -145,6 +183,23 @@ func (s *htmlScanner) startTag(z *html.Tokenizer) {
 			contentRedirects = refreshHasTarget(string(val))
 		case "type":
 			scriptType = string(val)
+		case "hidden":
+			hiddenAttr = true
+		case "aria-hidden":
+			if equalFoldASCII(bytes.TrimSpace(val), "true") {
+				hiddenAttr = true
+			}
+		case "style":
+			if styleHidesContent(string(val)) {
+				hiddenAttr = true
+			}
+		case "role":
+			role := bytes.TrimSpace(val)
+			if equalFoldASCII(role, "main") {
+				roleMain = true
+			} else if isChromeRole(role) {
+				roleChrome = true
+			}
 		}
 	}
 
@@ -172,6 +227,34 @@ func (s *htmlScanner) startTag(z *html.Tokenizer) {
 	if (rootID || tag == "app-root") && !isVoidElement(tag) && s.templateDepth == 0 {
 		s.rootOpen = true
 	}
+	if s.templateDepth > 0 || s.noscriptDepth > 0 || isVoidElement(tag) {
+		return
+	}
+	if selfClosing {
+		if (tag == "main" || roleMain) && !s.inNonContent() && !hiddenAttr && !roleChrome {
+			s.facts.emptyMain = true
+		}
+		return
+	}
+
+	if s.skipDepth > 0 {
+		if tag == s.skipTag {
+			s.skipDepth++
+		}
+	} else if hiddenAttr || roleChrome || isNonContentTag(tag, s.mainDepth > 0) {
+		s.skipTag = tag
+		s.skipDepth = 1
+	}
+
+	if s.mainDepth > 0 {
+		if tag == s.mainTag {
+			s.mainDepth++
+		}
+	} else if (tag == "main" || roleMain) && !s.inNonContent() {
+		s.mainTag = tag
+		s.mainDepth = 1
+		s.mainHasText = false
+	}
 }
 
 // endTag handles an end tag.
@@ -181,7 +264,8 @@ func (s *htmlScanner) endTag(z *html.Tokenizer) {
 		s.rootOpen = false
 	}
 	name, _ := z.TagName()
-	switch string(name) {
+	tag := string(name)
+	switch tag {
 	case "script":
 		s.inScript = false
 	case "style":
@@ -190,9 +274,41 @@ func (s *htmlScanner) endTag(z *html.Tokenizer) {
 		s.inTitle = false
 	case "noscript":
 		s.noscriptDepth = max(s.noscriptDepth-1, 0)
+		return
 	case "template":
 		s.templateDepth = max(s.templateDepth-1, 0)
+		return
 	}
+	if s.templateDepth > 0 || s.noscriptDepth > 0 {
+		return
+	}
+	if s.skipDepth > 0 && tag == s.skipTag {
+		s.skipDepth--
+		if s.skipDepth == 0 {
+			s.skipTag = ""
+		}
+	}
+	if s.mainDepth > 0 && tag == s.mainTag {
+		s.mainDepth--
+		if s.mainDepth == 0 {
+			if !s.mainHasText {
+				s.facts.emptyMain = true
+			}
+			s.mainTag = ""
+		}
+	}
+}
+
+// isNonContentTag reports whether tag starts a page-chrome or form-list subtree. A <header> inside <main> is treated
+// as article/section header content rather than site banner chrome.
+func isNonContentTag(tag string, inMain bool) bool {
+	switch tag {
+	case "header":
+		return !inMain
+	case "nav", "footer", "aside", "dialog", "select", "datalist":
+		return true
+	}
+	return false
 }
 
 // isVoidElement reports whether tag is an HTML void element. A void element has no children, so it never holds an
@@ -381,6 +497,31 @@ func isStructuredDataType(scriptType string) bool {
 	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
 	for _, t := range structuredDataTypes {
 		if mediaType == t {
+			return true
+		}
+	}
+	return false
+}
+
+// isChromeRole reports whether an ARIA role names non-content page chrome.
+func isChromeRole(role []byte) bool {
+	return equalFoldASCII(role, "navigation") ||
+		equalFoldASCII(role, "banner") ||
+		equalFoldASCII(role, "contentinfo") ||
+		equalFoldASCII(role, "dialog") ||
+		equalFoldASCII(role, "alertdialog")
+}
+
+// styleHidesContent reports whether an inline style sets display:none or visibility:hidden.
+func styleHidesContent(style string) bool {
+	for _, decl := range strings.Split(strings.ToLower(style), ";") {
+		name, value, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		value, _, _ = strings.Cut(value, "!")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if (name == "display" && value == "none") || (name == "visibility" && value == "hidden") {
 			return true
 		}
 	}

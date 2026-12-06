@@ -62,9 +62,13 @@ const spaInlineScriptBytes = 10240
 // noscriptVisibleTextLimit is the visible text length below which a <noscript> JavaScript message marks a shell.
 const noscriptVisibleTextLimit = 40
 
-// scriptDataMinBytes is the inline script text length in bytes from which a page with short visible text is treated as
+// scriptDataMinBytes is the inline script text length in bytes from which a page with short content text is treated as
 // built by its scripts (script_data). Structured-data scripts such as JSON-LD do not count.
 const scriptDataMinBytes = 2048
+
+// scriptAppMinBytes is the inline script text length in bytes from which a page with minimal non-chrome content
+// (below noscriptVisibleTextLimit) and at least one non-analytics external script is treated as script_data.
+const scriptAppMinBytes = 512
 
 // Classify returns the Tier 1 disposition for in. The first matching check wins, in this order:
 // forced_http, browser_option_required, non_html_content, challenge_detected, meta_refresh,
@@ -89,7 +93,7 @@ func Classify(in Input) Decision {
 		return Decision{Action: UseBrowser, Reason: reasonMetaRefresh}
 	case isSPAShell(facts):
 		return Decision{Action: UseBrowser, Reason: reasonSPAShell}
-	case in.StatusCode == http.StatusOK && facts.visibleRunes == 0 && !facts.truncated:
+	case isEmptyContent(in.StatusCode, facts):
 		return Decision{Action: UseBrowser, Reason: reasonEmptyContent}
 	case isScriptDataPage(facts):
 		return Decision{Action: UseBrowser, Reason: reasonScriptData}
@@ -97,20 +101,39 @@ func Classify(in Input) Decision {
 	return Decision{Action: AcceptHTTP, Reason: reasonStaticSufficient}
 }
 
-// isScriptDataPage reports whether the page builds its content from inline scripts: its visible text is shorter than
-// visibleTextTarget and its inline scripts, other than structured data, hold at least scriptDataMinBytes. A typical
-// case is a page whose items sit in a script array that document.write or a template turns into markup. A truncated
-// scan never matches, because the visible text after the cut was not counted.
-func isScriptDataPage(facts htmlFacts) bool {
-	return !facts.truncated && facts.visibleRunes < visibleTextTarget && facts.dataScriptBytes >= scriptDataMinBytes
+// isEmptyContent reports whether a 200 response carries no usable content: either no visible text at all, or only
+// page chrome / hidden text alongside scripts that populate the page.
+func isEmptyContent(statusCode int, facts htmlFacts) bool {
+	if statusCode != http.StatusOK || facts.truncated {
+		return false
+	}
+	if facts.visibleRunes == 0 {
+		return true
+	}
+	return facts.contentRunes == 0 && (facts.externalScript || facts.inlineScriptBytes > 0)
 }
 
-// isSPAShell reports whether the page is a client-rendered shell: an empty SPA root with a script and little
-// visible text, or a page with almost no visible text whose <noscript> asks for JavaScript.
+// isScriptDataPage reports whether the page builds its content from inline scripts: its non-chrome content is shorter
+// than visibleTextTarget and its inline scripts (excluding structured data) hold at least scriptDataMinBytes, or its
+// non-chrome content is below noscriptVisibleTextLimit alongside both a first-party external script and at least
+// scriptAppMinBytes of inline script. A truncated scan never matches, because text after the cut was not counted.
+func isScriptDataPage(facts htmlFacts) bool {
+	if facts.truncated {
+		return false
+	}
+	if facts.contentRunes < visibleTextTarget && facts.dataScriptBytes >= scriptDataMinBytes {
+		return true
+	}
+	return facts.contentRunes < noscriptVisibleTextLimit && facts.externalScript && facts.dataScriptBytes >= scriptAppMinBytes
+}
+
+// isSPAShell reports whether the page is a client-rendered shell: an empty SPA root or empty <main> landmark with a
+// script and little non-chrome content, or a page with almost no non-chrome content whose <noscript> asks for
+// JavaScript.
 func isSPAShell(facts htmlFacts) bool {
-	emptyRootShell := facts.visibleRunes < visibleTextTarget && facts.emptyRoot &&
-		(facts.externalScript || facts.inlineScriptBytes > spaInlineScriptBytes)
-	return emptyRootShell || (facts.visibleRunes < noscriptVisibleTextLimit && facts.noscriptJS)
+	hasAppScript := facts.externalScript || facts.inlineScriptBytes > spaInlineScriptBytes
+	emptyShell := facts.contentRunes < visibleTextTarget && (facts.emptyRoot || facts.emptyMain) && hasAppScript
+	return emptyShell || (facts.contentRunes < noscriptVisibleTextLimit && facts.noscriptJS)
 }
 
 // isHTMLContentType reports whether contentType is HTML or XHTML. An empty value counts as HTML.

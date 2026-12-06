@@ -421,6 +421,57 @@ func TestClassify(t *testing.T) {
 			in:   Input{StatusCode: 403, ContentType: "text/html charset=utf-8", Body: `<title>Just a moment...</title>`},
 			want: UseBrowser, tag: "challenge_detected",
 		},
+		{
+			name: "empty main with large header and nav chrome escalates as spa shell",
+			in: Input{StatusCode: 200, Body: `<body><header><nav>` + strings.Repeat(`<a href="/doc">Reference Section</a> `, 25) +
+				`</nav></header><main role="main"></main><script type="module" src="/assets/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "noscript js message with large nav chrome but empty content escalates",
+			in: Input{StatusCode: 200, Body: `<body><noscript>This application requires JavaScript to run.</noscript>` +
+				`<header><nav>` + strings.Repeat(`<a href="/sec">Navigation Item</a> `, 10) + `</nav></header>` +
+				`<div class="workspace"></div></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "chrome-only 200 page with external app script escalates as empty content",
+			in: Input{StatusCode: 200, Body: `<body><header><nav>` + strings.Repeat(`<a href="/ex">Example Link</a> `, 25) +
+				`</nav></header><div id="gallery"></div><script src="/index.js"></script></body>`},
+			want: UseBrowser, tag: "empty_content",
+		},
+		{
+			name: "chrome-only 200 page without scripts stays static",
+			in: Input{StatusCode: 200, Body: `<body><header><nav>` + strings.Repeat(`<a href="/ex">Example Link</a> `, 25) +
+				`</nav></header></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "chrome-only 404 page with scripts stays static",
+			in: Input{StatusCode: 404, Body: `<body><header><nav>` + strings.Repeat(`<a href="/ex">Example Link</a> `, 25) +
+				`</nav></header><script src="/index.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "short content shell with footer chrome, external script, and inline loader escalates as script data",
+			in: Input{StatusCode: 200, Body: `<body><h1>Listings</h1><a href="/login">Login</a><div class="items"></div><div>Loading...</div>` +
+				`<script src="/static/lib.js"></script>` + bigScript(700) +
+				`<footer>` + strings.Repeat("Footer colophon text and copyright notice. ", 6) + `</footer></body>`},
+			want: UseBrowser, tag: "script_data",
+		},
+		{
+			name: "page with 40 non-chrome runes, external script, and 700-byte inline script stays static",
+			in: Input{StatusCode: 200, Body: `<body><p>` + strings.Repeat("a", 40) + `</p>` +
+				`<script src="/static/lib.js"></script>` + bigScript(700) + `</body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "hidden menu and select options do not mask an empty spa root",
+			in: Input{StatusCode: 200, Body: `<body><div hidden>` + strings.Repeat("Hidden menu entry ", 30) + `</div>` +
+				`<select>` + strings.Repeat("<option>Region Option</option>", 30) + `</select>` +
+				`<div id="root"></div><script src="/bundle.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

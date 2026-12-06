@@ -53,17 +53,17 @@ func TestScanHTML(t *testing.T) {
 		{
 			name: "visible text counts body only",
 			body: `<html><head><title>abc</title><script>xyz</script></head><body>hi there</body></html>`,
-			want: htmlFacts{visibleRunes: 7, inlineScriptBytes: 3, dataScriptBytes: 3},
+			want: htmlFacts{visibleRunes: 7, contentRunes: 7, inlineScriptBytes: 3, dataScriptBytes: 3},
 		},
 		{
 			name: "style and template text excluded",
 			body: `<style>a{}</style><template>tpl</template><p>x</p>`,
-			want: htmlFacts{visibleRunes: 1},
+			want: htmlFacts{visibleRunes: 1, contentRunes: 1},
 		},
 		{
 			name: "visible count caps at target",
 			body: strings.Repeat("a", 1000),
-			want: htmlFacts{visibleRunes: visibleTextTarget},
+			want: htmlFacts{visibleRunes: visibleTextTarget, contentRunes: visibleTextTarget},
 		},
 		{
 			name: "inline script text is counted and external script is flagged",
@@ -118,7 +118,7 @@ func TestScanHTML(t *testing.T) {
 		{
 			name: "root with text is not empty",
 			body: `<div id="root">x</div>`,
-			want: htmlFacts{visibleRunes: 1},
+			want: htmlFacts{visibleRunes: 1, contentRunes: 1},
 		},
 		{
 			name: "root unclosed at end of input is empty",
@@ -148,7 +148,7 @@ func TestScanHTML(t *testing.T) {
 		{
 			name: "head closed by non head tag",
 			body: `<head><title>t</title><div>word</div>`,
-			want: htmlFacts{visibleRunes: 4},
+			want: htmlFacts{visibleRunes: 4, contentRunes: 4},
 		},
 		{
 			name: "unterminated tag at end",
@@ -188,7 +188,7 @@ func TestScanHTML(t *testing.T) {
 		{
 			name: "truncated after visible text",
 			body: `<p>x</p><!--` + strings.Repeat("c", maxTokenBytes) + `-->`,
-			want: htmlFacts{visibleRunes: 1, truncated: true},
+			want: htmlFacts{visibleRunes: 1, contentRunes: 1, truncated: true},
 		},
 		{
 			name: "root open at truncation is not empty",
@@ -199,6 +199,36 @@ func TestScanHTML(t *testing.T) {
 			name: "closed empty root before truncation is kept",
 			body: `<div id="root"></div><!--` + strings.Repeat("c", maxTokenBytes) + `-->`,
 			want: htmlFacts{emptyRoot: true, truncated: true},
+		},
+		{
+			name: "header nav footer hidden and select count in visibleRunes but not contentRunes",
+			body: `<header>hdr</header><nav>nav</nav><footer>ftr</footer><div hidden>hid</div><select><option>opt</option></select><p>body</p>`,
+			want: htmlFacts{visibleRunes: 19, contentRunes: 4},
+		},
+		{
+			name: "empty main sets emptyMain",
+			body: `<header>Nav</header><main role="main">  </main>`,
+			want: htmlFacts{visibleRunes: 3, emptyMain: true},
+		},
+		{
+			name: "main with content header does not set emptyMain",
+			body: `<main><header><h1>Title</h1></header></main>`,
+			want: htmlFacts{visibleRunes: 5, contentRunes: 5},
+		},
+		{
+			name: "main open at truncation is not empty",
+			body: `<main><!--` + strings.Repeat("c", maxTokenBytes) + `-->`,
+			want: htmlFacts{truncated: true},
+		},
+		{
+			name: "unclosed nav inside aside does not swallow following main content",
+			body: `<aside><nav>one<nav>two</nav></aside><main><p>real</p></main>`,
+			want: htmlFacts{visibleRunes: 10, contentRunes: 4},
+		},
+		{
+			name: "hidden element inside noscript does not hide following body text",
+			body: `<noscript><iframe style="display:none"></iframe></noscript><p>real</p>`,
+			want: htmlFacts{visibleRunes: 4, contentRunes: 4},
 		},
 	}
 	for _, tt := range tests {
