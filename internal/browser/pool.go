@@ -79,7 +79,8 @@ type RenderRequest struct {
 	Screenshot bool
 	// ScreenshotFullPage captures the whole scrollable page instead of the viewport.
 	ScreenshotFullPage bool
-	// BlockMedia refuses image, media, font and stylesheet requests. A screenshot render never refuses them.
+	// BlockMedia refuses image, media, font and favicon requests, and satisfies stylesheets with an empty 200 CSS
+	// response so CSS preloaders resolve without fetching stylesheets. A screenshot render allows all assets.
 	BlockMedia bool
 }
 

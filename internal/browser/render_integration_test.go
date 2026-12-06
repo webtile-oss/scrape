@@ -1362,3 +1362,59 @@ func TestIntegrationCapturedDocumentIsReleased(t *testing.T) {
 		t.Fatal("Runtime.getProperties on the captured document succeeded after the capture: the page still holds the document")
 	}
 }
+
+// TestIntegrationBlockMediaStylesheetOnloadRunsApp checks that BlockMedia satisfies stylesheet requests with an empty
+// 200 CSS response instead of failing them. Apps whose bundle loader awaits a CSS chunk preload must still boot, while
+// no HTTP request reaches the origin for the stylesheet.
+func TestIntegrationBlockMediaStylesheetOnloadRunsApp(t *testing.T) {
+	page := `<html><head><title>CSS Preload</title></head><body><div id="app">loading</div><script>` +
+		`const link = document.createElement('link');` +
+		`link.rel = 'stylesheet';` +
+		`link.href = '/chunk.css';` +
+		`new Promise((resolve, reject) => { link.onload = resolve; link.onerror = reject; })` +
+		`.then(() => { document.getElementById('app').textContent = 'rendered' + ' after css preload'; })` +
+		`.catch(() => { document.getElementById('app').textContent = 'css preload' + ' failed'; });` +
+		`document.head.appendChild(link);` +
+		`</script></body></html>`
+	srv, hits := startSite(t, map[string]string{
+		"/":          page,
+		"/chunk.css": "body { color: navy; }",
+	})
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", BlockMedia: true, Timeout: 60 * time.Second})
+	if n := hits.count("/chunk.css"); n != 0 {
+		t.Errorf("BlockMedia render reached /chunk.css %d times, want 0", n)
+	}
+	if !strings.Contains(res.HTML, `<div id="app">rendered after css preload</div>`) {
+		t.Fatalf("HTML lacks content rendered after stylesheet onload: %q", res.HTML)
+	}
+}
+
+// TestIntegrationSettleWaitsForDeferredScript checks that settle waits for an in-flight dynamically inserted script
+// whose response takes longer than settleStable, so lazy module hydration completes before HTML capture.
+func TestIntegrationSettleWaitsForDeferredScript(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<html><head><title>Lazy Script</title></head><body><div id="app"></div>`+
+				`<script>const s = document.createElement('script'); s.src = '/late.js'; document.head.appendChild(s);</script>`+
+				`</body></html>`)
+		case "/late.js":
+			time.Sleep(800 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, `document.getElementById('app').textContent = 'late module ready';`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", Timeout: 60 * time.Second})
+	if !strings.Contains(res.HTML, "late module ready") {
+		t.Fatalf("HTML lacks content written by the 800 ms script: %q", res.HTML)
+	}
+}

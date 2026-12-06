@@ -329,15 +329,19 @@ func TestTabStateRefusesAdHostsAndMediaUnderBlockMedia(t *testing.T) {
 		blockMedia bool
 		screenshot bool
 		req        *fetch.EventRequestPaused
-		want       bool
+		want       pausedAction
 	}{
-		{name: "ad host is refused", req: pausedRequest("https://ads.doubleclick.net/x", network.ResourceTypeScript, nil), want: true},
-		{name: "image is refused under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil), want: true},
-		{name: "image is kept without BlockMedia", req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil)},
-		{name: "image is kept for a screenshot", blockMedia: true, screenshot: true, req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil)},
-		{name: "favicon is refused under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/favicon.ico", network.ResourceTypeOther, nil), want: true},
-		{name: "favicon is kept without BlockMedia", req: pausedRequest("https://site.example/favicon.ico", network.ResourceTypeOther, nil)},
-		{name: "script is kept under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/app.js", network.ResourceTypeScript, nil)},
+		{name: "ad host is refused", req: pausedRequest("https://ads.doubleclick.net/x", network.ResourceTypeScript, nil), want: pausedFail},
+		{name: "ad host stylesheet is refused even under BlockMedia", blockMedia: true, req: pausedRequest("https://ads.doubleclick.net/a.css", network.ResourceTypeStylesheet, nil), want: pausedFail},
+		{name: "image is refused under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil), want: pausedFail},
+		{name: "image is kept without BlockMedia", req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil), want: pausedContinue},
+		{name: "image is kept for a screenshot", blockMedia: true, screenshot: true, req: pausedRequest("https://site.example/a.png", network.ResourceTypeImage, nil), want: pausedContinue},
+		{name: "stylesheet receives empty CSS under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/app.css", network.ResourceTypeStylesheet, nil), want: pausedEmptyCSS},
+		{name: "stylesheet is kept without BlockMedia", req: pausedRequest("https://site.example/app.css", network.ResourceTypeStylesheet, nil), want: pausedContinue},
+		{name: "stylesheet is kept for a screenshot", blockMedia: true, screenshot: true, req: pausedRequest("https://site.example/app.css", network.ResourceTypeStylesheet, nil), want: pausedContinue},
+		{name: "favicon is refused under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/favicon.ico", network.ResourceTypeOther, nil), want: pausedFail},
+		{name: "favicon is kept without BlockMedia", req: pausedRequest("https://site.example/favicon.ico", network.ResourceTypeOther, nil), want: pausedContinue},
+		{name: "script is kept under BlockMedia", blockMedia: true, req: pausedRequest("https://site.example/app.js", network.ResourceTypeScript, nil), want: pausedContinue},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -347,8 +351,8 @@ func TestTabStateRefusesAdHostsAndMediaUnderBlockMedia(t *testing.T) {
 			st := newTabState(t, "http://site.example/", nil, &answers)
 			st.blockMedia = tt.blockMedia
 			st.screenshot = tt.screenshot
-			if got := st.refuses(tt.req); got != tt.want {
-				t.Fatalf("refuses() = %t, want %t", got, tt.want)
+			if got := st.actionFor(tt.req); got != tt.want {
+				t.Fatalf("actionFor() = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -987,5 +991,31 @@ func TestReadDocumentChunksAtDefaultCap(t *testing.T) {
 	// 1 ASCII byte plus n runes of 3 bytes: the largest such length within the cap is 1 + 3*5242879.
 	if want := 1 + 3*5242879; len(got) != want {
 		t.Fatalf("len(text) = %d bytes, want %d: the cut must step back to the rune boundary", len(got), want)
+	}
+}
+
+// TestTabStatePendingTracksScriptRequests checks that in-flight script requests are counted by pendingCount alongside
+// XHR and fetch, and cleared when loading finishes or fails, so settle waits for dynamic module chunks.
+func TestTabStatePendingTracksScriptRequests(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	deliver := st.handle(context.Background())
+
+	deliver(&network.EventRequestWillBeSent{RequestID: "s1", Type: network.ResourceTypeScript, Request: &network.Request{URL: "http://site.example/chunk.js"}})
+	deliver(&network.EventRequestWillBeSent{RequestID: "s2", Type: network.ResourceTypeScript, Request: &network.Request{URL: "http://site.example/missing.js"}})
+	if got := st.pendingCount(); got != 2 {
+		t.Fatalf("pendingCount() after two scripts started = %d, want 2", got)
+	}
+
+	deliver(&network.EventLoadingFinished{RequestID: "s1"})
+	if got := st.pendingCount(); got != 1 {
+		t.Fatalf("pendingCount() after one script finished = %d, want 1", got)
+	}
+
+	deliver(&network.EventLoadingFailed{RequestID: "s2", Type: network.ResourceTypeScript, ErrorText: "net::ERR_ABORTED"})
+	if got := st.pendingCount(); got != 0 {
+		t.Fatalf("pendingCount() after both scripts settled = %d, want 0", got)
 	}
 }

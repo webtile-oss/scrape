@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 const (
 	// settlePoll is how often the settle phase samples the page and the pending request count.
 	settlePoll = 100 * time.Millisecond
-	// settleStable is how long the page text must stay the same, with no pending XHR or fetch, to settle.
+	// settleStable is how long the page text must stay the same, with no pending XHR, fetch or script, to settle.
 	settleStable = 500 * time.Millisecond
 	// settleCap bounds the settle phase. The render deadline bounds it too.
 	settleCap = 5 * time.Second
@@ -396,7 +397,7 @@ func (st *tabState) handle(tabCtx context.Context) func(ev any) {
 	return func(ev any) {
 		switch e := ev.(type) {
 		case *network.EventRequestWillBeSent:
-			if e.Type == network.ResourceTypeXHR || e.Type == network.ResourceTypeFetch {
+			if e.Type == network.ResourceTypeXHR || e.Type == network.ResourceTypeFetch || e.Type == network.ResourceTypeScript {
 				st.mu.Lock()
 				st.pending[e.RequestID] = struct{}{}
 				st.mu.Unlock()
@@ -436,14 +437,14 @@ func (st *tabState) handle(tabCtx context.Context) func(ev any) {
 	}
 }
 
-// finishRequest forgets a pending XHR or fetch request.
+// finishRequest forgets a pending XHR, fetch or script request.
 func (st *tabState) finishRequest(id network.RequestID) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	delete(st.pending, id)
 }
 
-// pendingCount returns the number of XHR and fetch requests still in flight.
+// pendingCount returns the number of XHR, fetch and script requests still in flight.
 func (st *tabState) pendingCount() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -553,36 +554,70 @@ func (st *tabState) unpauseRequest(id fetch.RequestID) {
 	delete(st.paused, id)
 }
 
-// refuses reports whether the render refuses a paused request: an ad or analytics host, or under BlockMedia a media
-// request or the favicon.
-func (st *tabState) refuses(e *fetch.EventRequestPaused) bool {
+// pausedAction is the CDP answer continueRequest sends for a paused request.
+type pausedAction uint8
+
+const (
+	pausedContinue pausedAction = iota
+	pausedFail
+	pausedEmptyCSS
+)
+
+// actionFor decides how the render answers a paused request: ad and analytics hosts fail; under BlockMedia (except
+// screenshots) stylesheets receive an empty 200 text/css response so CSS preloaders resolve without a network fetch,
+// while images, media, fonts and the favicon fail.
+func (st *tabState) actionFor(e *fetch.EventRequestPaused) pausedAction {
 	if hostMatchesSuffix(hostOf(e.Request.URL), DefaultBlockedHostSuffixes()) {
-		return true
+		return pausedFail
 	}
-	return st.blockMedia && !st.screenshot && (isMediaResource(e.ResourceType) || isFaviconRequest(e.Request.URL, e.ResourceType))
+	if !st.blockMedia || st.screenshot {
+		return pausedContinue
+	}
+	if e.ResourceType == network.ResourceTypeStylesheet {
+		return pausedEmptyCSS
+	}
+	if isMediaResource(e.ResourceType) || isFaviconRequest(e.Request.URL, e.ResourceType) {
+		return pausedFail
+	}
+	return pausedContinue
 }
 
-// continueRequest answers a paused request. A refused request fails. A request paused after the tab started to close
-// fails too, so that it is never released to its origin. Every other request continues with headers, the header set
-// that requestHeaders chose when the request was paused.
+// continueRequest answers a paused request. A request paused after the tab started to close fails so it is never
+// released to its origin. Otherwise actionFor decides whether to fail it, fulfill a blocked stylesheet with an empty
+// 200 CSS response, or continue it with headers (the header set that requestHeaders chose when the request was paused).
 func (st *tabState) continueRequest(tabCtx context.Context, e *fetch.EventRequestPaused, headers []*fetch.HeaderEntry) {
 	st.mu.Lock()
 	closing := st.closing
 	st.mu.Unlock()
-	refused := closing || st.refuses(e)
+	action := pausedFail
+	if !closing {
+		action = st.actionFor(e)
+	}
 	err := chromedp.Do(tabCtx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-		if refused {
+		switch action {
+		case pausedFail:
 			_, err := cdp.Call(ctx, t, fetch.FailRequest, fetch.FailRequestParams{
 				RequestID:   e.RequestID,
 				ErrorReason: network.ErrorReasonBlockedByClient,
 			})
 			return cdpErr(err)
+		case pausedEmptyCSS:
+			_, err := cdp.Call(ctx, t, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID:    e.RequestID,
+				ResponseCode: http.StatusOK,
+				ResponseHeaders: []*fetch.HeaderEntry{
+					{Name: "Content-Type", Value: "text/css; charset=utf-8"},
+					{Name: "Access-Control-Allow-Origin", Value: "*"},
+				},
+			})
+			return cdpErr(err)
+		default:
+			_, err := cdp.Call(ctx, t, fetch.ContinueRequest, fetch.ContinueRequestParams{
+				RequestID: e.RequestID,
+				Headers:   headers,
+			})
+			return cdpErr(err)
 		}
-		_, err := cdp.Call(ctx, t, fetch.ContinueRequest, fetch.ContinueRequestParams{
-			RequestID: e.RequestID,
-			Headers:   headers,
-		})
-		return cdpErr(err)
 	}))
 	if err != nil {
 		st.logger.Debug("answer paused request", "err", err)
@@ -872,8 +907,8 @@ func (b *chromeBrowser) setupTab(tabCtx context.Context, req RenderRequest, cook
 	return mainFrame, err
 }
 
-// settle waits until no XHR or fetch is pending and the body text has stayed the same for settleStable, then waits
-// waitFor more. The settle phase stops after settleCap, and the caller's context ends it earlier.
+// settle waits until no XHR, fetch or script is pending and the body text has stayed the same for settleStable, then
+// waits waitFor more. The settle phase stops after settleCap, and the caller's context ends it earlier.
 func (b *chromeBrowser) settle(tabCtx context.Context, st *tabState, waitFor time.Duration) error {
 	capTimer := time.NewTimer(settleCap)
 	defer capTimer.Stop()
@@ -982,10 +1017,10 @@ func hostOf(raw string) string {
 	return asciiHost(u.Hostname())
 }
 
-// isMediaResource reports whether a resource type is an image, media file, font or stylesheet.
+// isMediaResource reports whether a resource type is an image, media file or font.
 func isMediaResource(t network.ResourceType) bool {
 	switch t {
-	case network.ResourceTypeImage, network.ResourceTypeMedia, network.ResourceTypeFont, network.ResourceTypeStylesheet:
+	case network.ResourceTypeImage, network.ResourceTypeMedia, network.ResourceTypeFont:
 		return true
 	}
 	return false
