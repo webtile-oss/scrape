@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
-    <img alt="Webtile Scrape. Web pages to clean Markdown for AI agents, up to 100 URLs in one call. Each URL arrives on its own line, the lines merge onto native HTTP/2, and only pages that need JavaScript take a Chromium loop before the line ends in Markdown." src="docs/assets/banner-light.svg" width="100%">
+    <img alt="Webtile Scrape. Web pages to clean Markdown for AI agents, up to 100 URLs in one call. A highlight moves down a web page, and its text and pictures lift off into a Markdown card for the agent, while the navigation, the ad and the cookie banner stay behind." src="docs/assets/banner-light.svg" width="100%">
   </picture>
 </a>
 
