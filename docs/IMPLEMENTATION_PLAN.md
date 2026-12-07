@@ -144,7 +144,7 @@ webtile-scrape/
   - `internal/browser`:
     - Binary auto-discovery (`WEBTILE_SCRAPE_BROWSER_BIN` → `chrome-headless-shell` → system Chromium/Chrome/Brave/Edge).
     - `chromedp` allocator over `--remote-debugging-pipe` with native OS sandbox ON by default, `--disk-cache-size=1`, `--media-cache-size=1`, and SwiftShader disabled unless `screenshot` is requested.
-    - Authenticated in-process SSRF CONNECT proxy on `127.0.0.1:0` sharing `netutil.PinnedDialer` (zero double DNS lookups) + tracker/ad domain filter + CDP media/font/stylesheet blocking for text formats.
+    - Authenticated in-process SSRF CONNECT proxy on `127.0.0.1:0` sharing `netutil.PinnedDialer` (zero double DNS lookups) + tracker/ad domain filter + CDP media/font blocking for text formats (stylesheets answered locally with empty CSS so CSS-chunk preloaders resolve).
     - Lazy launch + idle auto-reaper (`90s`) + crash supervisor (automatic restart on unexpected browser exit).
     - Per-request incognito context with `defer` cleanup, DOM + network-quiet SPA settle wait, open Shadow DOM flattening script, optional full-page/viewport PNG screenshot capture.
   - `webtile-scrape doctor` command inspecting browser detection, `pdftotext`, memory limits, and SSRF status.
