@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Example Blog</title>
+<link>https://blog.example.com/</link>
+<description>Notes from the example team</description>
+<language>en-us</language>
+<item>
+<title>First Post</title>
+<link>https://blog.example.com/posts/first</link>
+<pubDate>Mon, 02 Jan 2006 15:04:05 GMT</pubDate>
+<description><![CDATA[<p>Hello <a href="https://blog.example.com/about">about us</a> and <strong>welcome</strong>.</p>]]></description>
+</item>
+<item>
+<title>Second Post</title>
+<link>https://blog.example.com/posts/second</link>
+<description>Plain summary without markup.</description>
+</item>
+</channel>
+</rss>

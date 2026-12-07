@@ -1,0 +1,353 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/webtile-oss/scrape/internal/escalate"
+	"github.com/webtile-oss/scrape/internal/extract"
+	"github.com/webtile-oss/scrape/internal/fetcher"
+	"github.com/webtile-oss/scrape/internal/rcerr"
+	"github.com/webtile-oss/scrape/internal/scheduler"
+)
+
+// renderedContentType is the media type handed to the extractor for a browser-rendered document.
+const renderedContentType = "text/html; charset=utf-8"
+
+// page is the document a scrape extracts from: a Tier 1 response or a browser render, with its metadata.
+type page struct {
+	finalURL    *url.URL
+	statusCode  int
+	contentType string // Content-Type reported in metadata
+	docType     string // Content-Type handed to the extractor
+	body        []byte
+	engine      string
+	escalated   bool
+	// escalatedReason is the escalate reason tag that chose the browser.
+	escalatedReason string
+	screenshot      []byte
+	// warning holds a non-fatal condition found before extraction.
+	warning string
+	// truncated reports that the browser cut the rendered document at its capture size cap.
+	truncated   bool
+	blocked     bool
+	blockReason string
+}
+
+// tier1 fetches the page over HTTP while holding a per-host slot, escalates to the browser when the response asks
+// for it, and finishes the page. The slot is held until the extraction budget of the page is held (see finish). The
+// response's resident-body reservation is released after extraction, or before a browser render that replaces the body.
+func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
+	slot, err := p.sched.Acquire(ctx, scheduler.ClassHTTP, j.host, j.queueTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer slot.Release()
+
+	resp, err := p.fetcher.Fetch(ctx, fetcher.Request{
+		URL:           j.target.String(),
+		Headers:       j.req.Headers,
+		Timeout:       remaining(ctx),
+		SkipTLSVerify: j.req.SkipTLSVerification,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Release()
+
+	decision, challenged, vendor := classifyTier1(resp, j)
+	contentType := resp.Header.Get("Content-Type")
+	pg := page{
+		finalURL:    resp.FinalURL,
+		statusCode:  resp.Status,
+		contentType: contentType,
+		docType:     contentType,
+		body:        resp.Body,
+		engine:      engineHTTP,
+	}
+
+	if decision.Action == escalate.UseBrowser {
+		pg, err = p.escalateSlot(ctx, slot, j, decision.Reason, pg, resp)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The page is still the Tier 1 response only when no browser rendered it. A challenge page kept that way is
+	// marked blocked when it was forced as http or when escalation fell back to it.
+	if challenged && pg.engine == engineHTTP && (j.req.Render == RenderHTTP || decision.Action == escalate.UseBrowser) {
+		pg.markBlocked(vendor)
+	}
+
+	return p.finish(ctx, j, pg, slot)
+}
+
+// classifyTier1 returns the escalation decision for a Tier 1 response and whether its body is a challenge page, with
+// the vendor name. The HTML text the classifiers read is a copy made here, so it does not outlive this call.
+func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, string) {
+	contentType := resp.Header.Get("Content-Type")
+	body := htmlBody(resp.Body, contentType)
+	decision := escalate.Classify(escalate.Input{
+		Render:      j.req.Render,
+		StatusCode:  resp.Status,
+		Header:      resp.Header,
+		ContentType: contentType,
+		Body:        body,
+	})
+	challenged, vendor := escalate.DetectChallenge(resp.Status, resp.Header, body)
+	return decision, challenged, vendor
+}
+
+// escalateSlot renders the page in the browser while keeping the per-host slot of slot, which then holds the browser
+// class. When no browser can be used for an auto request, it keeps the Tier 1 page with a warning instead. Before the
+// wait for a browser slot and the render, the rendered page replaces the Tier 1 body, so the body and its
+// resident-body reservation are released here.
+func (p *Pipeline) escalateSlot(ctx context.Context, slot *scheduler.Slot, j job, reason string, tier1 page, resp *fetcher.Response) (page, error) {
+	if j.req.SkipTLSVerification {
+		tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but skipTlsVerification is not supported for browser rendering", reason)
+		return tier1, nil
+	}
+	if cookieBlocksBrowser(j.req.Headers, j.target) {
+		tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but the caller Cookie cannot be used in the browser for this host", reason)
+		return tier1, nil
+	}
+	if err := p.browserHeaderError(j.target, j.req.Headers); err != nil {
+		tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but the request headers cannot be used in the browser: %s", reason, codeFreeMessage(err))
+		return tier1, nil
+	}
+	if err := p.browserAvailable(); err != nil {
+		tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but no Chromium binary found", reason)
+		return tier1, nil
+	}
+	resp.Release()
+	resp.Body = nil
+	tier1.body = nil
+	if err := slot.SwitchClass(ctx, scheduler.ClassBrowser, j.queueTimeout); err != nil {
+		return page{}, err
+	}
+	rr, err := p.render(ctx, renderRequest(ctx, j))
+	if err != nil {
+		return page{}, err
+	}
+	return renderedPage(j, rr, reason)
+}
+
+// browserOnly renders the page in the browser for a request whose options require it, then finishes it. The browser
+// slot is held until the extraction budget of the rendered page is held (see finish).
+func (p *Pipeline) browserOnly(ctx context.Context, j job) (*Result, error) {
+	slot, err := p.sched.Acquire(ctx, scheduler.ClassBrowser, j.host, j.queueTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer slot.Release()
+
+	rr, err := p.render(ctx, renderRequest(ctx, j))
+	if err != nil {
+		return nil, err
+	}
+	pg, err := renderedPage(j, rr, j.decision.Reason)
+	if err != nil {
+		return nil, err
+	}
+	return p.finish(ctx, j, pg, slot)
+}
+
+// render runs one browser render. It counts the attempt as an escalation right before the renderer is called, so each
+// attempt counts once however many coalesced callers share it. A renderer that returns neither a result nor an error
+// is an INTERNAL_ERROR. It does not release any slot: the caller holds the browser slot until its extraction budget is
+// acquired.
+func (p *Pipeline) render(ctx context.Context, req RenderRequest) (*RenderResult, error) {
+	p.counters.IncEscalations()
+	rr, err := p.renderer.Render(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if rr == nil {
+		return nil, rcerr.New(rcerr.CodeInternal, "browser renderer returned no result")
+	}
+	return rr, nil
+}
+
+// renderRequest builds the browser request for j. The remaining time of ctx becomes the render timeout. Media is
+// blocked unless a screenshot is requested.
+func renderRequest(ctx context.Context, j job) RenderRequest {
+	return RenderRequest{
+		URL:                j.target.String(),
+		Headers:            j.req.Headers,
+		Timeout:            remaining(ctx),
+		WaitFor:            time.Duration(j.req.WaitFor) * time.Millisecond,
+		Mobile:             j.req.Mobile,
+		Screenshot:         j.formats[FormatScreenshot],
+		ScreenshotFullPage: j.req.ScreenshotFullPage,
+		BlockMedia:         !j.formats[FormatScreenshot],
+	}
+}
+
+// renderedPage turns a browser render into a page. A challenge page that survives the browser is CHALLENGE_BLOCKED.
+func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
+	if blocked, vendor := escalate.DetectChallenge(rr.StatusCode, nil, rr.HTML); blocked {
+		return page{}, rcerr.New(rcerr.CodeChallengeBlocked, fmt.Sprintf("challenge page still present after browser rendering (%s)", vendor))
+	}
+	finalURL := j.target
+	if rr.FinalURL != "" {
+		u, err := url.Parse(rr.FinalURL)
+		if err != nil {
+			return page{}, rcerr.Wrap(rcerr.CodeFetchFailed, "parse rendered final URL", err)
+		}
+		finalURL = u
+	}
+	warnings := append([]string(nil), rr.Warnings...)
+	if rr.Truncated {
+		warnings = append(warnings, "rendered document truncated at the browser capture size cap")
+	}
+	return page{
+		finalURL:        finalURL,
+		statusCode:      rr.StatusCode,
+		contentType:     rr.ContentType,
+		docType:         renderedContentType,
+		body:            []byte(rr.HTML),
+		engine:          engineBrowser,
+		escalated:       true,
+		escalatedReason: reason,
+		screenshot:      rr.Screenshot,
+		warning:         joinWarnings(warnings...),
+		truncated:       rr.Truncated,
+	}, nil
+}
+
+// markBlocked flags pg as a challenge page detected on a forced Tier 1 response. The content is still returned.
+func (pg *page) markBlocked(vendor string) {
+	pg.blocked = true
+	pg.blockReason = vendor
+	pg.warning = joinWarnings(pg.warning, fmt.Sprintf("challenge page detected (%s); the content is not the real page", vendor))
+}
+
+// finish admits the body of pg to extraction while slot still holds the network, releases slot once the extraction
+// weight is held, then extracts and shapes the requested formats. A returned page whose HTTP status is 400 or higher
+// gets an "HTTP status <code>" warning unless it is already marked as a challenge page.
+func (p *Pipeline) finish(ctx context.Context, j job, pg page, slot *scheduler.Slot) (*Result, error) {
+	if pg.statusCode >= http.StatusBadRequest && !pg.blocked {
+		pg.warning = joinWarnings(pg.warning, fmt.Sprintf("HTTP status %d", pg.statusCode))
+	}
+	release, err := p.admitExtract(ctx, len(pg.body))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	slot.Release()
+
+	ex, err := p.extractDocument(ctx, extract.Document{
+		URL:         pg.finalURL,
+		ContentType: pg.docType,
+		Body:        pg.body,
+	}, extract.Options{
+		OnlyMainContent:    j.req.OnlyMainContent,
+		IncludeTags:        j.req.IncludeTags,
+		ExcludeTags:        j.req.ExcludeTags,
+		RemoveBase64Images: j.req.RemoveBase64Images,
+		MaxChars:           j.maxChars,
+		MaxPDFPages:        j.req.MaxPDFPages,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	res := shape(j.formats, ex, metadata(j.target, pg, ex))
+	if j.formats[FormatScreenshot] && len(pg.screenshot) > 0 {
+		res.Screenshot = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pg.screenshot)
+	}
+	return res, nil
+}
+
+// admitExtract waits for the extraction budget of a body of n bytes and returns the release that gives it back. The
+// body is already downloaded, so the wait is bounded by the request deadline rather than the queue timeout, and its
+// expiry is QUEUE_TIMEOUT. A cancelled caller gets ctx.Err() unchanged.
+func (p *Pipeline) admitExtract(ctx context.Context, n int) (func(), error) {
+	release, err := p.sched.AcquireExtract(ctx, int64(n), 0)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, rcerr.New(rcerr.CodeQueueTimeout, extractWaitMessage)
+	}
+	return release, err
+}
+
+// remaining returns the time left until ctx's deadline. Every scrape runs under a deadline, so the result is the
+// budget for the next operation.
+func remaining(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	return time.Until(deadline)
+}
+
+// htmlBody returns body as text when its media type is HTML or missing, and "" otherwise. Missing types are HTML
+// to escalate.Classify, so their bodies are classified too.
+func htmlBody(body []byte, contentType string) string {
+	media, _, _ := strings.Cut(contentType, ";")
+	switch strings.ToLower(strings.TrimSpace(media)) {
+	case "", "text/html", "application/xhtml+xml":
+		return string(body)
+	}
+	return ""
+}
+
+// joinWarnings returns the non-empty warnings joined with "; ".
+func joinWarnings(warnings ...string) string {
+	kept := make([]string, 0, len(warnings))
+	for _, w := range warnings {
+		if w != "" {
+			kept = append(kept, w)
+		}
+	}
+	return strings.Join(kept, "; ")
+}
+
+// metadata fills the envelope fields for a completed scrape of pg.
+func metadata(target *url.URL, pg page, ex *extract.Result) Metadata {
+	return Metadata{
+		Title:               ex.Metadata.Title,
+		Description:         ex.Metadata.Description,
+		Language:            ex.Metadata.Language,
+		SourceURL:           target.String(),
+		URL:                 pg.finalURL.String(),
+		StatusCode:          pg.statusCode,
+		ContentType:         pg.contentType,
+		Engine:              pg.engine,
+		Escalated:           pg.escalated,
+		EscalatedReason:     pg.escalatedReason,
+		Blocked:             pg.blocked,
+		BlockReason:         pg.blockReason,
+		MainContentFallback: ex.Metadata.MainContentFallback,
+		MainContentRatio:    ex.Metadata.MainContentRatio,
+		Truncated:           ex.Metadata.Truncated || pg.truncated,
+		OriginalChars:       ex.Metadata.OriginalChars,
+		Warning:             joinWarnings(pg.warning, ex.Metadata.Warning),
+		PageCount:           ex.Metadata.PageCount,
+	}
+}
+
+// shape copies the requested fields from ex into a new Result.
+func shape(formats map[string]bool, ex *extract.Result, meta Metadata) *Result {
+	res := &Result{Metadata: meta}
+	if formats[FormatMarkdown] {
+		res.Markdown = ex.Markdown
+	}
+	if formats[FormatHTML] {
+		res.HTML = ex.HTML
+	}
+	if formats[FormatRawHTML] {
+		res.RawHTML = ex.RawHTML
+	}
+	if formats[FormatLinks] {
+		res.Links = append([]string{}, ex.Links...)
+	}
+	if formats[FormatImages] {
+		res.Images = append([]string{}, ex.Images...)
+	}
+	return res
+}

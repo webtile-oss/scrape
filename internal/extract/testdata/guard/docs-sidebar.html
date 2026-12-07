@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Configuring Retries - Relay Docs</title>
+<meta name="description" content="How to configure retry limits and backoff for the relay client.">
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar">
+<nav>
+<ul>
+<li><a href="/docs/start">Getting started</a> Install the relay client and send the first request in a few minutes. This section covers the supported platforms, the required runtime versions, and the credential setup that every later page assumes.</li>
+<li><a href="/docs/install">Installation</a> Packages for Linux, macOS, and Windows, with checksums and signature verification steps. It also describes how to pin a version in a lock file and how to roll back after a failed upgrade.</li>
+<li><a href="/docs/auth">Authentication</a> API keys, short-lived tokens, and the mutual TLS option for private networks. Covers rotation schedules, scope limits, and what to do when a key is exposed in a log or a commit.</li>
+<li><a href="/docs/config">Configuration file</a> Every key in the relay configuration file, its type, its default, and the environment variable that overrides it. Includes a complete annotated example for a multi-region deployment with two upstream pools.</li>
+<li><a href="/docs/retries">Configuring retries</a> The current page: retry limits, jittered backoff, and the status codes that trigger a retry. Also explains idempotency keys and why retries of non-idempotent requests are off by default.</li>
+<li><a href="/docs/timeouts">Timeouts</a> Connect, read, and total deadlines, how they interact with retries, and the recommended values for batch jobs and interactive services. Shows how a deadline is propagated to upstream calls.</li>
+<li><a href="/docs/pools">Connection pools</a> Pool size per host, idle eviction, and HTTP/2 multiplexing. Explains how pools behave during a rolling deploy and how to drain a pool before an instance is removed from the load balancer.</li>
+<li><a href="/docs/tls">TLS settings</a> Minimum protocol versions, certificate pinning, custom root bundles, and the session resumption options. Includes a table of cipher suites with the release in which each one was added or removed.</li>
+<li><a href="/docs/logging">Logging</a> Log levels, structured fields, redaction rules for headers, and how to send logs to a collector. Covers sampling for high-volume endpoints and the cost of verbose debug output in production.</li>
+<li><a href="/docs/metrics">Metrics</a> The counters, histograms, and gauges that the client exports, with their labels and the alert thresholds that the support team recommends for each one. Lists the dashboards shipped in the repository.</li>
+<li><a href="/docs/tracing">Tracing</a> Trace propagation headers, span naming, and sampling decisions. Explains how a retry appears in a trace and how to correlate the attempts with the original request identifier.</li>
+<li><a href="/docs/errors">Error handling</a> The error classes returned by the client, which ones are retryable, and how to map them to your own error types. Includes examples for the three most common failure modes in production.</li>
+<li><a href="/docs/testing">Testing</a> A fake upstream server for unit tests, fault injection options, and a deterministic clock for backoff assertions. Shows how to write a test that checks the number of attempts without sleeping.</li>
+<li><a href="/docs/upgrade">Upgrading</a> Release notes for each minor version, deprecated options with their replacements, and the compatibility matrix for the supported runtimes. Lists the migrations that need a configuration change.</li>
+<li><a href="/docs/security">Security policy</a> How vulnerabilities are reported and fixed, the supported versions, and the disclosure timeline. Describes the signing keys and how to verify a release artifact before installing it.</li>
+<li><a href="/docs/faq">Frequently asked questions</a> Answers to the questions that the support team hears most often, including questions about rate limits, regional endpoints, billing units, and the behaviour of the client during a provider outage.</li>
+</ul>
+</nav>
+</aside>
+<main>
+<article>
+<h1>Configuring retries</h1>
+<p>Set the retry limit with the retries key. The default is three attempts after the first request fails. Each attempt waits longer than the one before it, with random jitter so that many clients do not retry at the same moment.</p>
+<p>Retries apply only to the status codes listed in retryOn. The default list contains 429, 502, 503, and 504. Responses with other status codes are returned to the caller at once.</p>
+<p>Requests with a body are retried only when an idempotency key is set. Without the key, a retry could repeat a side effect, so the client refuses to retry and returns the first error.</p>
+<p>Retries also respect the Retry-After header. When the server sends a value in that header, the client waits for the requested time instead of its own backoff, but never longer than the maxDelay key. A value that is larger than maxDelay is truncated, and the truncation is logged with the request identifier so that the delay can be traced.</p>
+<p>The total number of attempts is bounded by the request deadline as well. A retry that would start after the deadline is not sent, and the client returns the last error at once. Set a longer deadline when a slow upstream needs more attempts, and keep the retry count small when the upstream is already overloaded.</p>
+</article>
+</main>
+</div>
+</body>
+</html>

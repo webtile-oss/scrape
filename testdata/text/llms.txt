@@ -1,0 +1,8 @@
+# webtile_scrape_docs
+
+> Fast scraper for agent_workflows. Source: https://github.com/webtile-oss/scrape
+
+## Docs_index
+
+- [API_AND_MCP_SPEC](https://example.com/docs/API_AND_MCP_SPEC.md): wire_contracts and max_chars
+- [SECURITY_AND_EGRESS](https://example.com/docs/SECURITY_AND_EGRESS.md): ssrf_rules

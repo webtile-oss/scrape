@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scheduling Batch Jobs - Lantern Guide</title>
+<meta name="description" content="How the batch scheduler decides when a job starts and how to read its queue.">
+</head>
+<body>
+<header><a href="/">Lantern</a></header>
+<main>
+<article>
+<h1>Scheduling Batch Jobs</h1>
+<p>The batch scheduler starts a job when three conditions hold: its dependencies have finished, a worker slot is free, and its time window is open. The scheduler checks these conditions every second and records the reason for each decision in the job log, so that an operator can see why a job is waiting.</p>
+<p>Dependencies are declared in the manifest with the after key. A job can name any number of predecessors, and the scheduler treats a predecessor that failed as a failed dependency unless the job sets allowFailure. Cycles are rejected when the manifest is loaded, before any job starts.</p>
+<p>Worker slots are shared between all queues. Each queue has a weight, and when slots are scarce the scheduler gives the next free slot to the queue with the lowest ratio of running jobs to weight. A queue with weight zero runs only when no other queue is waiting.</p>
+<p>Time windows are written in UTC. A window with a start later than its end wraps over midnight. The scheduler does not start a job in the last minute of its window, because the job would be killed before it could write its output.</p>
+<p>When a job is killed for exceeding its runtime limit, the scheduler keeps the partial output and marks the run as timed out. The next run starts from the checkpoint file if the job declares one, otherwise it starts from the beginning of its input.</p>
+<h2>Reading the queue</h2>
+<p>The queue view lists every job that is waiting, with the reason in the last column. The reason is one of dependency, slot, window, or hold. A hold is set by an operator and is cleared with the release command. Holds never expire on their own, so check the list after each maintenance window.</p>
+<p>The history view keeps the last thirty days of runs. Older runs are moved to the archive bucket by a nightly job, and the archive can be queried with the same filters. Archived runs keep their logs but not their intermediate files.</p>
+<h2>Priorities and preemption</h2>
+<p>Every job has a priority from one to nine, and the default is five. A higher priority does not interrupt a running job. It only changes the order in which waiting jobs receive a free slot, so a job that has started keeps its slot until it finishes, fails, or is killed by its runtime limit.</p>
+<p>Preemption is off by default. An operator can enable it for a queue, and then a job with priority nine may stop a running job with priority one and return its slot. The stopped job is requeued at the front of its queue and resumes from its checkpoint file. Jobs without a checkpoint file are requeued from the beginning of their input, which is why preemption is off for queues that run long jobs without checkpoints.</p>
+<h2>Retries and backoff</h2>
+<p>A failed run is retried only when the manifest sets a retry count. The scheduler waits a fixed delay before the first retry and doubles the delay for each later retry, up to a cap of thirty minutes. Each retry is recorded as a separate run in the history view, with the error of the run before it, so that a repeated failure is easy to spot.</p>
+<p>A run that fails with an out-of-memory error is not retried with the same limits. The scheduler doubles the memory limit for the retry, up to the ceiling set by the queue, and records the change in the run log. If the ceiling is already reached, the job stops and waits for an operator.</p>
+<h2>Calendars and holidays</h2>
+<p>A time window can refer to a calendar, and a calendar lists the days on which the window is closed. Calendars are maintained by the platform team and are published every quarter. A job that is waiting for a window that is closed for a holiday shows the holiday name in the queue view, so that the operator knows the wait is expected.</p>
+<p>Calendar changes take effect at the next scheduling pass. A job that has already started is not affected by a change to its calendar, even when the change closes the window that the job is running in.</p>
+</article>
+</main>
+<footer><p>Lantern batch guide, revision 14.</p></footer>
+</body>
+</html>

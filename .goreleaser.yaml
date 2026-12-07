@@ -1,0 +1,115 @@
+version: 2
+
+project_name: webtile-scrape
+
+before:
+  hooks:
+    - sh scripts/save-licenses.sh
+
+builds:
+  - id: webtile-scrape
+    main: ./cmd/webtile-scrape
+    binary: webtile-scrape
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/webtile-oss/scrape/internal/version.Version={{.Version}}
+      - -X github.com/webtile-oss/scrape/internal/version.Commit={{.Commit}}
+      - -X github.com/webtile-oss/scrape/internal/version.Date={{.Date}}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: webtile-scrape
+    ids:
+      - webtile-scrape
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - README.md
+      - THIRD_PARTY_NOTICES.md
+      - licenses/**
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+nfpms:
+  - id: webtile-scrape
+    ids:
+      - webtile-scrape
+    package_name: webtile-scrape
+    file_name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    maintainer: "Salman <hello@webtile.sh>"
+    homepage: https://webtile.sh/scrape/
+    license: MIT
+    description: Single-binary web scraper and native MCP server.
+    bindir: /usr/bin
+    contents:
+      - src: ./LICENSE
+        dst: /usr/share/doc/webtile-scrape/LICENSE
+      - src: ./THIRD_PARTY_NOTICES.md
+        dst: /usr/share/doc/webtile-scrape/THIRD_PARTY_NOTICES.md
+      - src: ./licenses
+        dst: /usr/share/doc/webtile-scrape/licenses
+        type: tree
+    formats:
+      - deb
+      - rpm
+      - apk
+    overrides:
+      deb:
+        recommends:
+          - poppler-utils
+      rpm:
+        recommends:
+          - poppler-utils
+
+homebrew_casks:
+  - name: webtile-scrape
+    repository:
+      owner: webtile-oss
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://webtile.sh/scrape/
+    description: Single-binary web scraper and native MCP server.
+    license: MIT
+    binaries:
+      - webtile-scrape
+
+scoops:
+  - name: webtile-scrape
+    repository:
+      owner: webtile-oss
+      name: scoop-bucket
+      token: "{{ .Env.SCOOP_BUCKET_GITHUB_TOKEN }}"
+    homepage: https://webtile.sh/scrape/
+    description: Single-binary web scraper and native MCP server.
+    license: MIT
+
+changelog:
+  sort: asc
+
+release:
+  github:
+    owner: webtile-oss
+    name: scrape

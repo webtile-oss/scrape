@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Example Releases</title>
+<link href="https://releases.example.com/"/>
+<subtitle>Release notes feed</subtitle>
+<entry>
+<title>Version 2.0</title>
+<link href="https://releases.example.com/v2"/>
+<published>2024-03-05T10:00:00Z</published>
+<summary type="html">&lt;p&gt;Adds &lt;em&gt;streaming&lt;/em&gt; support.&lt;/p&gt;</summary>
+</entry>
+</feed>

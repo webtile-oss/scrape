@@ -1,0 +1,39 @@
+# Compiled binaries and build output
+/webtile-scrape
+/bin/
+/dist/
+/licenses/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go test and coverage artifacts
+*.test
+*.out
+coverage.html
+coverage.txt
+cpu.prof
+mem.prof
+
+# Local runtime state and secrets (never commit)
+.env
+.env.*
+*.conf
+*.key
+*.pem
+/run/
+/tmp/
+
+# Vendor directory (if generated locally)
+/vendor/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

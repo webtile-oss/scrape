@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Widget Guide | Example Docs</title>
+<meta name="description" content="How widgets work and how to configure them.">
+<meta property="og:title" content="OG Widget Guide">
+<meta property="og:description" content="OG description fallback.">
+<script>var tracking = "SCRIPT-SENTINEL";</script>
+<style>.x { color: red; } /* STYLE-SENTINEL */</style>
+</head>
+<body>
+<nav class="site-nav"><a href="/">Home</a> <a href="/pricing">Pricing</a> NAV-SENTINEL</nav>
+<article>
+<h1>Widget Guide</h1>
+<p>Widgets are configured in a single <code>widget.yaml</code> file. Every widget reads its settings once at startup, so changes need a restart. The configuration reference lists each key, its type, and its default value.</p>
+<p>The reference is maintained next to the source code. Read the <a href="/docs/config">configuration reference</a> before changing production settings, because a wrong size value can exhaust memory on small machines.</p>
+<h2>Installation</h2>
+<p>Run the installer and follow the prompts. The installer writes the default configuration and creates the cache directory under the user state folder.</p>
+<h2>Options</h2>
+<table>
+<thead><tr><th>Name</th><th>Default</th></tr></thead>
+<tbody>
+<tr><td>size</td><td>10</td></tr>
+<tr><td>color</td><td>blue</td></tr>
+</tbody>
+</table>
+<h2>Example</h2>
+<pre><code class="language-go">func main() {
+    fmt.Println("hello widgets")
+}
+</code></pre>
+<p>Inline diagram: <img src="data:image/png;base64,iVBORw0KGgo=" alt="inline"> and the external diagram <img src="/img/diagram.png" alt="diagram">.</p>
+<p>Read more on <a href="https://example.com/more">the blog</a> about widget tuning and the trade-offs of each option, which are discussed in detail there.</p>
+</article>
+<footer>FOOTER-SENTINEL <a href="/legal">Legal</a></footer>
+</body>
+</html>

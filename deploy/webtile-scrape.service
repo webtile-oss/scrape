@@ -1,0 +1,22 @@
+[Unit]
+Description=Webtile Scrape daemon
+Documentation=https://webtile.sh/scrape/
+
+[Service]
+ExecStart=%h/.local/bin/webtile-scrape serve
+Restart=on-failure
+MemoryMax=768M
+MemoryHigh=512M
+TasksMax=256
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+RuntimeDirectory=webtile/scrape
+RuntimeDirectoryMode=0700
+CacheDirectory=webtile/scrape
+CacheDirectoryMode=0700
+ReadWritePaths=-%h/.cache/webtile/scrape -%h/.config/webtile/scrape -%t/webtile/scrape
+
+[Install]
+WantedBy=default.target

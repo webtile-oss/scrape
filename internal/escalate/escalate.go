@@ -1,0 +1,139 @@
+// Package escalate decides whether a Tier 1 HTTP result is accepted or must be re-rendered in Tier 2.
+//
+// Classify and DetectChallenge are pure functions: they perform no I/O and start no goroutines.
+// The rules follow docs/ARCHITECTURE.md section 4.3.
+package escalate
+
+import (
+	"mime"
+	"net/http"
+	"strings"
+)
+
+// Action is the tier chosen for a scrape after Tier 1 completes.
+type Action int
+
+const (
+	// AcceptHTTP keeps the Tier 1 result.
+	AcceptHTTP Action = iota
+	// UseBrowser escalates the scrape to Tier 2.
+	UseBrowser
+)
+
+// Input describes a Tier 1 response and the caller's render options.
+type Input struct {
+	// Render is "auto", "http", or "browser". Empty means auto.
+	Render      string
+	WaitFor     int
+	Screenshot  bool
+	Mobile      bool
+	Actions     bool
+	StatusCode  int
+	Header      http.Header
+	ContentType string
+	Body        string
+}
+
+// Decision is the outcome of Classify. Reason is the tag from docs/ARCHITECTURE.md section 4.3.
+type Decision struct {
+	Action Action
+	Reason string
+}
+
+// Reason tags, one per row of the section 4.3 decision table.
+const (
+	reasonForcedHTTP            = "forced_http"
+	reasonBrowserOptionRequired = "browser_option_required"
+	reasonNonHTMLContent        = "non_html_content"
+	reasonChallengeDetected     = "challenge_detected"
+	reasonMetaRefresh           = "meta_refresh"
+	reasonSPAShell              = "spa_shell"
+	reasonScriptData            = "script_data"
+	reasonEmptyContent          = "empty_content"
+	reasonStaticSufficient      = "static_sufficient"
+)
+
+// visibleTextTarget is the non-whitespace rune count at which visible text is no longer short.
+const visibleTextTarget = 250
+
+// spaInlineScriptBytes is the inline script text length in bytes above which an empty SPA root counts as a shell.
+const spaInlineScriptBytes = 10240
+
+// noscriptVisibleTextLimit is the visible text length below which a <noscript> JavaScript message marks a shell.
+const noscriptVisibleTextLimit = 40
+
+// scriptDataMinBytes is the inline script text length in bytes from which a page with short visible text is treated as
+// built by its scripts (script_data). Structured-data scripts such as JSON-LD do not count.
+const scriptDataMinBytes = 2048
+
+// Classify returns the Tier 1 disposition for in. The first matching check wins, in this order:
+// forced_http, browser_option_required, non_html_content, challenge_detected, meta_refresh,
+// spa_shell, empty_content, script_data, static_sufficient.
+func Classify(in Input) Decision {
+	if in.Render == "http" {
+		return Decision{Action: AcceptHTTP, Reason: reasonForcedHTTP}
+	}
+	if in.Render == "browser" || in.WaitFor > 0 || in.Screenshot || in.Mobile || in.Actions {
+		return Decision{Action: UseBrowser, Reason: reasonBrowserOptionRequired}
+	}
+	if !isHTMLContentType(in.ContentType) {
+		return Decision{Action: AcceptHTTP, Reason: reasonNonHTMLContent}
+	}
+	if blocked, _ := DetectChallenge(in.StatusCode, in.Header, in.Body); blocked {
+		return Decision{Action: UseBrowser, Reason: reasonChallengeDetected}
+	}
+
+	facts := scanHTML(in.Body)
+	switch {
+	case facts.metaRefresh:
+		return Decision{Action: UseBrowser, Reason: reasonMetaRefresh}
+	case isSPAShell(facts):
+		return Decision{Action: UseBrowser, Reason: reasonSPAShell}
+	case in.StatusCode == http.StatusOK && facts.visibleRunes == 0 && !facts.truncated:
+		return Decision{Action: UseBrowser, Reason: reasonEmptyContent}
+	case isScriptDataPage(facts):
+		return Decision{Action: UseBrowser, Reason: reasonScriptData}
+	}
+	return Decision{Action: AcceptHTTP, Reason: reasonStaticSufficient}
+}
+
+// isScriptDataPage reports whether the page builds its content from inline scripts: its visible text is shorter than
+// visibleTextTarget and its inline scripts, other than structured data, hold at least scriptDataMinBytes. A typical
+// case is a page whose items sit in a script array that document.write or a template turns into markup. A truncated
+// scan never matches, because the visible text after the cut was not counted.
+func isScriptDataPage(facts htmlFacts) bool {
+	return !facts.truncated && facts.visibleRunes < visibleTextTarget && facts.dataScriptBytes >= scriptDataMinBytes
+}
+
+// isSPAShell reports whether the page is a client-rendered shell: an empty SPA root with a script and little
+// visible text, or a page with almost no visible text whose <noscript> asks for JavaScript.
+func isSPAShell(facts htmlFacts) bool {
+	emptyRootShell := facts.visibleRunes < visibleTextTarget && facts.emptyRoot &&
+		(facts.externalScript || facts.inlineScriptBytes > spaInlineScriptBytes)
+	return emptyRootShell || (facts.visibleRunes < noscriptVisibleTextLimit && facts.noscriptJS)
+}
+
+// isHTMLContentType reports whether contentType is HTML or XHTML. An empty value counts as HTML.
+//
+// Parameters and anything after the media type are ignored: the value is cut at the first ";", ",", space, or tab
+// before it is parsed, so "text/html charset=utf-8" is HTML. A leading token that does not parse is not HTML.
+func isHTMLContentType(contentType string) bool {
+	if contentType == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(leadingMediaType(contentType))
+	if err != nil {
+		return false
+	}
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml"
+}
+
+// leadingMediaType returns the lower-cased token before the first ";", ",", space, or tab, after surrounding
+// spaces are removed.
+func leadingMediaType(contentType string) string {
+	contentType = strings.TrimSpace(contentType)
+	if i := strings.IndexAny(contentType, ";, \t"); i >= 0 {
+		contentType = contentType[:i]
+	}
+	return strings.ToLower(contentType)
+}

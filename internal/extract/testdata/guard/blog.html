@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Why the Cache Warms Slowly | Harbor Notes</title>
+<meta name="description" content="A short note on why the warm-up phase of the harbor cache takes longer than expected.">
+</head>
+<body>
+<header><a href="/">Harbor Notes</a></header>
+<nav><ul><li><a href="/">Home</a></li><li><a href="/archive">Archive</a></li><li><a href="/about">About</a></li></ul></nav>
+<article>
+<h1>Why the Cache Warms Slowly</h1>
+<p>The harbor cache keeps a copy of every manifest that a worker has fetched in the last hour. When a new worker starts, the cache is empty, and every manifest request goes to the origin until the entries are filled. On a busy morning this phase can take several minutes, which is longer than the team expected when the cache was designed.</p>
+<p>We measured the warm-up on three clusters over two weeks. The first finding was that most of the delay came from a small number of very large manifests. Each of them was fetched by many workers at once, and each request waited for the same origin response. The cache had no way to share that wait, so it sent the same request again and again.</p>
+<p>The fix was simple in principle. A single in-flight request now owns the fill for a key, and every other worker waits for that result. The change touches only the lookup path, so the steady-state behaviour stays the same. Hits are still served from memory and misses still reach the origin at most once per key.</p>
+<h2>What changed in the numbers</h2>
+<p>With the shared fill in place, the median warm-up dropped from six minutes to under one minute on the largest cluster. The origin saw about a third as many requests during the first ten minutes after a deploy. The tail latency also improved, because the slowest workers no longer compete with their own duplicates for the same origin connection.</p>
+<p>There is one trade-off. A stuck origin request now blocks every waiter for that key until the fill timeout expires. We chose a timeout of thirty seconds, which is shorter than the old per-request timeout but still long enough for the largest manifests to finish under normal load.</p>
+<p>Future work includes a warm-start snapshot that new workers can load before they join the pool. That would remove most of the remaining cold-start cost, but it needs its own review of how stale snapshots are detected and discarded.</p>
+</article>
+<aside>
+<h3>Related notes</h3>
+<ul>
+<li><a href="/notes/cache-sizing">Cache sizing</a> How to choose the number of entries per worker, and why the answer depends on the manifest size distribution more than on the total number of keys in the cluster.</li>
+<li><a href="/notes/manifest-format">Manifest format</a> The fields of a manifest, which of them are part of the cache key, and how a change to an optional field can silently create a second copy of the same entry.</li>
+<li><a href="/notes/worker-lifecycle">Worker lifecycle</a> When a worker joins the pool, when it is drained, and how long a drain may take before the scheduler stops waiting for in-flight fills to finish on that worker.</li>
+<li><a href="/notes/origin-limits">Origin limits</a> The request budget that the origin grants each cluster per minute, the back-pressure signal it sends when the budget is spent, and how the cache should react to that signal.</li>
+<li><a href="/notes/eviction">Eviction policy</a> Why entries are evicted by age before size, and the one case where size wins, which is a manifest larger than a tenth of the cache budget.</li>
+<li><a href="/notes/warmup-log">Warm-up log</a> The raw measurements from the two-week study, one row per cluster and per deploy, with the origin request counts and the time to the first served hit for each worker that joined the pool.</li>
+</ul>
+</aside>
+<footer><p>Harbor Notes is written by the platform team. Contact us through the usual channels.</p></footer>
+</body>
+</html>
