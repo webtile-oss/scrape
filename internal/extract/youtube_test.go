@@ -3,6 +3,7 @@ package extract
 import (
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +42,14 @@ func TestYouTubeWatch(t *testing.T) {
 	if strings.Contains(res.Markdown, "Terms") {
 		t.Fatal("Markdown contains the footer, want only the video")
 	}
+	for _, wantLink := range []string{
+		"http://www.youtube.com/@pondclub",
+		"https://www.youtube.com/watch?v=abc123XYZ_-",
+	} {
+		if !slices.Contains(res.Links, wantLink) {
+			t.Errorf("Links = %v, want %q merged from site article", res.Links, wantLink)
+		}
+	}
 }
 
 func TestYouTubeWatchVariants(t *testing.T) {
@@ -54,6 +63,35 @@ func TestYouTubeWatchVariants(t *testing.T) {
 		notWant []string
 	}{
 		{name: "shorts address", url: "https://m.youtube.com/shorts/abc123XYZ_-", page: ytWatchPage(ytPlayer), want: []string{"# A gopher builds a pond"}},
+		{name: "live address", url: "https://www.youtube.com/live/abc123XYZ_-?feature=share", page: ytWatchPage(ytPlayer), want: []string{"# A gopher builds a pond"}},
+		{name: "embed address", url: "https://www.youtube.com/embed/abc123XYZ_-", page: ytWatchPage(ytPlayer), want: []string{"# A gopher builds a pond"}},
+		{
+			name: "compact assignment without spaces", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
+			page: `<!DOCTYPE html><html><body><script>var ytInitialPlayerResponse=` + ytPlayer + `;</script></body></html>`,
+			want: []string{"# A gopher builds a pond"},
+		},
+		{
+			name: "window bracketed double-quoted assignment", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
+			page: `<!DOCTYPE html><html><body><script>window["ytInitialPlayerResponse"] = ` + ytPlayer + `;</script></body></html>`,
+			want: []string{"# A gopher builds a pond"},
+		},
+		{
+			name: "window bracketed single-quoted compact assignment", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
+			page: `<!DOCTYPE html><html><body><script>window['ytInitialPlayerResponse']=` + ytPlayer + `;</script></body></html>`,
+			want: []string{"# A gopher builds a pond"},
+		},
+		{
+			name: "decoy occurrences before real assignment", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
+			page: `<!DOCTYPE html><html><body><!-- ytInitialPlayerResponse -->` +
+				`<script>var k="ytInitialPlayerResponse"; if (window.ytInitialPlayerResponse == null) {} var ytInitialPlayerResponse = {};</script>` +
+				`<script>window["ytInitialPlayerResponse"] = ` + ytPlayer + `;</script></body></html>`,
+			want: []string{"# A gopher builds a pond"},
+		},
+		{
+			name: "singular view count", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
+			page: ytWatchPage(strings.Replace(ytPlayer, `"viewCount":"1234567"`, `"viewCount":"1"`, 1)),
+			want: []string{"1 view · Education"}, notWant: []string{"1 views"},
+		},
 		{
 			name: "live stream has no duration", url: "https://www.youtube.com/watch?v=abc123XYZ_-",
 			page: ytWatchPage(strings.Replace(ytPlayer, `"isLiveContent":false`, `"isLiveContent":true`, 1)),
@@ -117,18 +155,107 @@ func TestYouTubeHelpers(t *testing.T) {
 	}
 }
 
+func TestYouTubeUnplayableStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		player      string
+		wantMD      []string
+		wantWarning string
+	}{
+		{
+			name:        "age-gated with reason",
+			player:      `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}`,
+			wantMD:      []string{"# Video unavailable", "LOGIN\\_REQUIRED: Sign in to confirm your age", "https://www.youtube.com/watch?v=abc123XYZ_-"},
+			wantWarning: "YouTube video unavailable (LOGIN_REQUIRED): Sign in to confirm your age",
+		},
+		{
+			name:        "removed without reason",
+			player:      `{"playabilityStatus":{"status":"ERROR"}}`,
+			wantMD:      []string{"# Video unavailable", "ERROR", "https://www.youtube.com/watch?v=abc123XYZ_-"},
+			wantWarning: "YouTube video unavailable (ERROR)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res := extractFixture(t, "https://www.youtube.com/watch?v=abc123XYZ_-", ytWatchPage(tt.player), Options{OnlyMainContent: true})
+			for _, w := range tt.wantMD {
+				if !strings.Contains(res.Markdown, w) {
+					t.Errorf("Markdown lacks %q:\n%s", w, res.Markdown)
+				}
+			}
+			for _, footer := range []string{"About", "Terms"} {
+				if strings.Contains(res.Markdown, footer) {
+					t.Errorf("Markdown fell back to footer %q:\n%s", footer, res.Markdown)
+				}
+			}
+			if res.Metadata.Warning != tt.wantWarning {
+				t.Errorf("Warning = %q, want %q", res.Metadata.Warning, tt.wantWarning)
+			}
+			if !slices.Contains(res.Links, "https://www.youtube.com/watch?v=abc123XYZ_-") {
+				t.Errorf("Links = %v, want canonical video link", res.Links)
+			}
+		})
+	}
+}
+
+func TestYouTubeEmptyBylineSkipped(t *testing.T) {
+	t.Parallel()
+	player := `{"videoDetails":{"videoId":"abc123XYZ_-","title":"Minimal Title"}}`
+	res := extractFixture(t, "https://www.youtube.com/watch?v=abc123XYZ_-", ytWatchPage(player), Options{OnlyMainContent: true})
+	if strings.Contains(res.HTML, "<p></p>") {
+		t.Fatalf("HTML contains empty byline <p></p>: %s", res.HTML)
+	}
+	if !strings.Contains(res.Markdown, "# Minimal Title") {
+		t.Fatalf("Markdown missing title:\n%s", res.Markdown)
+	}
+}
+
+func TestYouTubeRespectsExcludeTags(t *testing.T) {
+	t.Parallel()
+	page := `<!DOCTYPE html><html><body><script>var ytInitialPlayerResponse = ` + ytPlayer + `;</script>` +
+		`<main><p>Static page body kept when excludeTags skips site article.</p></main>` +
+		`<div id="footer"><a href="https://www.youtube.com/t/terms">Terms</a></div></body></html>`
+	res := extractFixture(t, "https://www.youtube.com/watch?v=abc123XYZ_-", page, Options{
+		OnlyMainContent: true,
+		ExcludeTags:     []string{"#footer"},
+	})
+	if strings.Contains(res.Markdown, "Terms") {
+		t.Fatalf("Markdown contains excluded #footer:\n%s", res.Markdown)
+	}
+	if strings.Contains(res.Markdown, "Pond Club") {
+		t.Fatalf("youTubeWatch ran despite ExcludeTags:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "Static page body kept") {
+		t.Fatalf("Markdown missing filtered DOM content:\n%s", res.Markdown)
+	}
+}
+
+func TestYouTubeJSONDecodeSizeCap(t *testing.T) {
+	t.Parallel()
+	// Padding pushes videoDetails past ytMaxPlayerJSONBytes so LimitReader aborts JSON decoding cleanly.
+	huge := `{"pad":"` + strings.Repeat("x", ytMaxPlayerJSONBytes+1024) + `","videoDetails":{"videoId":"abc123XYZ_-","title":"Too Big"}}`
+	article, warning := youTubeWatch([]byte(ytWatchPage(huge)), mustURL(t, "https://www.youtube.com/watch?v=abc123XYZ_-"))
+	if article != nil || warning != "" {
+		t.Fatalf("youTubeWatch accepted >4 MiB player response: article=%v warning=%q", article != nil, warning)
+	}
+}
+
 // FuzzYouTubeWatch feeds arbitrary page bodies from a watch address through youTubeWatch. The body and its JSON are
 // untrusted: it must not panic, and an article, when built, must render and convert.
 func FuzzYouTubeWatch(f *testing.F) {
 	f.Add(ytWatchPage(ytPlayer))
 	f.Add(ytWatchPage(`{"videoDetails":{"videoId":"abc123XYZ_-","title":"t","lengthSeconds":"-5","viewCount":"x"}}`))
+	f.Add(`window["ytInitialPlayerResponse"]={"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}`)
 	f.Add("ytInitialPlayerResponse = " + strings.Repeat("[", 20000))
 	pageURL, err := url.Parse("https://www.youtube.com/watch?v=abc123XYZ_-")
 	if err != nil {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
-		article := youTubeWatch([]byte(body), pageURL)
+		article, _ := youTubeWatch([]byte(body), pageURL)
 		if article == nil {
 			return
 		}

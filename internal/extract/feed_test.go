@@ -1,6 +1,9 @@
 package extract
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"html"
 	"slices"
 	"strings"
@@ -152,4 +155,113 @@ func TestExtractFeedSkipsItemSummaryTooDeep(t *testing.T) {
 	if !strings.Contains(res.Metadata.Warning, "summary skipped") {
 		t.Errorf("Warning = %q, want a skipped-summary warning", res.Metadata.Warning)
 	}
+}
+
+func TestExtractFeedSizeCap(t *testing.T) {
+	t.Parallel()
+	oversized := make([]byte, feedParseMaxBytes+1)
+	_, err := Extract(t.Context(), Document{URL: mustURL(t, testURL), ContentType: "application/rss+xml", Body: oversized}, Options{})
+	code, ok := rcerr.CodeOf(err)
+	if !ok || code != rcerr.CodeBodyTooLarge {
+		t.Fatalf("Extract error = %v, want code %s", err, rcerr.CodeBodyTooLarge)
+	}
+}
+
+func TestExtractFeedDescriptionConvertedFromHTML(t *testing.T) {
+	t.Parallel()
+	desc := `<script>alert(1)</script><p>Hello <b>team</b> <a href="/about">us</a></p><p># Injected</p>`
+	rss := `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title>` +
+		`<description>` + html.EscapeString(desc) + `</description>` +
+		`<item><title>One</title><link>https://blog.example.com/1</link></item>` +
+		`</channel></rss>`
+	res := mustExtract(t, Document{URL: mustURL(t, "https://blog.example.com/feed.xml"), ContentType: "application/rss+xml", Body: []byte(rss)}, Options{})
+	mustContain(t, "Markdown", res.Markdown, []string{
+		"Hello **team** [us](https://blog.example.com/about)",
+	})
+	mustNotContain(t, "Markdown", res.Markdown, []string{"<script>", "alert(1)", "<b>", "\n# Injected"})
+}
+
+func TestExtractFeedItemCap(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>Big Feed</title>`)
+	total := maxFeedItems + 5
+	for i := 1; i <= total; i++ {
+		fmt.Fprintf(&b, `<item><title>Item %d</title><link>https://blog.example.com/%d</link><description>Body %d</description></item>`, i, i, i)
+	}
+	b.WriteString(`</channel></rss>`)
+
+	res := mustExtract(t, Document{URL: mustURL(t, "https://blog.example.com/feed.xml"), ContentType: "application/rss+xml", Body: []byte(b.String())}, Options{})
+	if len(res.Links) != maxFeedItems {
+		t.Fatalf("len(Links) = %d, want %d", len(res.Links), maxFeedItems)
+	}
+	mustContain(t, "Markdown", res.Markdown, []string{fmt.Sprintf("## [Item %d]", maxFeedItems)})
+	mustNotContain(t, "Markdown", res.Markdown, []string{fmt.Sprintf("## [Item %d]", maxFeedItems+1)})
+	wantWarn := fmt.Sprintf("feed truncated to %d of %d items", maxFeedItems, total)
+	if !strings.Contains(res.Metadata.Warning, wantWarn) {
+		t.Errorf("Warning = %q, want %q", res.Metadata.Warning, wantWarn)
+	}
+}
+
+func TestExtractFeedSkippedSummaryWarningCap(t *testing.T) {
+	t.Parallel()
+	deep := html.EscapeString(strings.Repeat("<div>", 600) + "deep")
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><rss version="2.0"><channel><title>C</title>`)
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&b, `<item><title>Deep%d</title><link>http://e.example/%d</link><description>%s</description></item>`, i, i, deep)
+	}
+	b.WriteString(`</channel></rss>`)
+
+	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "application/rss+xml", Body: []byte(b.String())}, Options{})
+	if got := strings.Count(res.Metadata.Warning, "summary skipped"); got != maxFeedSummaryWarnings {
+		t.Fatalf("summary skipped count in Warning = %d, want %d; Warning = %q", got, maxFeedSummaryWarnings, res.Metadata.Warning)
+	}
+	if !strings.Contains(res.Metadata.Warning, "(3 more skipped)") {
+		t.Fatalf("Warning = %q, want (3 more skipped)", res.Metadata.Warning)
+	}
+}
+
+// cancelAfterNErrContext returns nil on the first limit calls to Err() and context.Canceled thereafter, letting tests
+// deterministically trigger mid-loop cancellation.
+type cancelAfterNErrContext struct {
+	context.Context
+	limit int
+	calls int
+}
+
+func (c *cancelAfterNErrContext) Err() error {
+	c.calls++
+	if c.calls > c.limit {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestExtractFeedHonorsContextCancellation(t *testing.T) {
+	t.Parallel()
+	const rss = `<?xml version="1.0"?><rss version="2.0"><channel><title>C</title>` +
+		`<item><title>One</title><link>http://e.example/1</link><description>a</description></item>` +
+		`<item><title>Two</title><link>http://e.example/2</link><description>b</description></item>` +
+		`</channel></rss>`
+
+	t.Run("canceled before parse", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := extractFeed(ctx, Document{URL: mustURL(t, testURL), ContentType: "application/rss+xml", Body: []byte(rss)})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("extractFeed error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("canceled mid-loop", func(t *testing.T) {
+		t.Parallel()
+		// Call 1 is Extract's entry check, call 2 is extractFeed's pre-parse check, call 3 is item 1, call 4 is item 2.
+		ctx := &cancelAfterNErrContext{Context: context.Background(), limit: 3}
+		_, err := Extract(ctx, Document{URL: mustURL(t, testURL), ContentType: "application/rss+xml", Body: []byte(rss)}, Options{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Extract error = %v, want context.Canceled", err)
+		}
+	})
 }

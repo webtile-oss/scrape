@@ -74,6 +74,11 @@ type Metadata struct {
 	HTMLTruncated bool
 	// OriginalChars is the rune count of Markdown before truncation.
 	OriginalChars int
+	// IsHTML reports that the document was extracted as HTML.
+	IsHTML bool
+	// VisibleTextRunes is the visible prose rune count of the chosen HTML content node before truncation, excluding
+	// hidden elements and Markdown link/image URL syntax. It is zero for non-HTML documents.
+	VisibleTextRunes int
 	// PageCount is the page count of the PDF document when it is known.
 	PageCount int
 	// Warning holds a non-fatal problem, such as invalid JSON or a PDF without extractable text.
@@ -130,7 +135,7 @@ func Extract(ctx context.Context, doc Document, opts Options) (res *Result, err 
 	case isHTMLMediaType(mediaType):
 		res, err = extractHTML(doc, opts)
 	case mediaType == "application/rss+xml" || mediaType == "application/atom+xml":
-		res, err = extractFeed(doc)
+		res, err = extractFeed(ctx, doc)
 	case mediaType == "application/xml" || mediaType == "text/xml" || strings.HasSuffix(mediaType, "+xml"):
 		res = extractFenced(doc, "xml")
 	case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):

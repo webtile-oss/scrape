@@ -29,11 +29,21 @@ const pdfStderrWarningBytes = 512
 // stream expands to, so the input size is the only limit it has.
 const pdfGoMaxBodyBytes = 8 << 20
 
+// pdfGoMaxConcurrent caps concurrent pure-Go PDF parses so a storm of slow or hostile PDFs cannot stack unbounded
+// parser goroutines.
+const pdfGoMaxConcurrent = 2
+
 // pdfNoTextWarning is the warning set when the PDF yields no non-whitespace text.
 const pdfNoTextWarning = "no extractable text (possibly a scanned PDF)"
 
 // errPDFOutputTooLarge is returned by a cappedBuffer that stops its process.
 var errPDFOutputTooLarge = errors.New("pdftotext output exceeds the size limit")
+
+// errPDFGoOutputTooLarge is returned by parsePDFGo when extracted text exceeds the output byte cap.
+var errPDFGoOutputTooLarge = errors.New("pure-Go PDF text output exceeds the size limit")
+
+// pdfGoSem bounds concurrent pure-Go PDF parses across the process.
+var pdfGoSem = make(chan struct{}, pdfGoMaxConcurrent)
 
 // lookPathPDFToText locates the pdftotext binary. Tests replace it to force the pure-Go path.
 var lookPathPDFToText = func(name string) (string, error) {
@@ -143,9 +153,9 @@ func (b *cappedBuffer) String() string {
 
 // extractPDFGo extracts text with github.com/ledongthuc/pdf from the first maxPages pages.
 //
-// Bodies larger than pdfGoMaxBodyBytes are refused. The parse runs in its own goroutine, so the call
-// returns when ctx is done or pdfTextTimeout elapses. The goroutine stops at the next page boundary, so a
-// single page that expands a large stream can keep running after the call returns.
+// Bodies larger than pdfGoMaxBodyBytes are refused, accumulated output is capped at pdfMaxTextBytes, and at most
+// pdfGoMaxConcurrent parses run concurrently across the process. The parse runs in its own goroutine, so the call
+// returns when ctx is done or pdfTextTimeout elapses; the semaphore slot is released only when that goroutine exits.
 //
 // It returns the document page count when the PDF opens, and the text extracted so far with an error when a
 // page fails.
@@ -153,8 +163,17 @@ func extractPDFGo(ctx context.Context, body []byte, maxPages int) (string, int, 
 	if len(body) > pdfGoMaxBodyBytes {
 		return "", 0, fmt.Errorf("%d bytes exceed the %d-byte limit for the pure-Go reader", len(body), pdfGoMaxBodyBytes)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, pdfTextTimeout)
 	defer cancel()
+
+	select {
+	case pdfGoSem <- struct{}{}:
+	case <-ctx.Done():
+		return "", 0, ctx.Err()
+	}
 
 	type parsed struct {
 		text      string
@@ -163,8 +182,12 @@ func extractPDFGo(ctx context.Context, body []byte, maxPages int) (string, int, 
 	}
 	done := make(chan parsed, 1)
 	go func() {
-		text, pageCount, err := parsePDFGo(ctx, body, maxPages)
-		done <- parsed{text, pageCount, err}
+		var r parsed
+		defer func() {
+			<-pdfGoSem
+			done <- r
+		}()
+		r.text, r.pageCount, r.err = parsePDFGo(ctx, body, maxPages, pdfMaxTextBytes)
 	}()
 	select {
 	case r := <-done:
@@ -174,9 +197,9 @@ func extractPDFGo(ctx context.Context, body []byte, maxPages int) (string, int, 
 	}
 }
 
-// parsePDFGo reads the first maxPages pages of body, checking ctx before each page. A panic inside the parser
-// is converted to an error.
-func parsePDFGo(ctx context.Context, body []byte, maxPages int) (text string, pageCount int, err error) {
+// parsePDFGo reads the first maxPages pages of body, checking ctx before each page and capping accumulated output at
+// maxBytes. A panic inside the parser is converted to an error.
+func parsePDFGo(ctx context.Context, body []byte, maxPages, maxBytes int) (text string, pageCount int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic while parsing pdf: %v", r)
@@ -197,6 +220,9 @@ func parsePDFGo(ctx context.Context, body []byte, maxPages int) (text string, pa
 		pageText, err := reader.Page(i).GetPlainText(nil)
 		if err != nil {
 			return b.String(), pageCount, fmt.Errorf("page %d: %w", i, err)
+		}
+		if len(pageText) > maxBytes-b.Len() {
+			return "", pageCount, fmt.Errorf("%w of %d bytes", errPDFGoOutputTooLarge, maxBytes)
 		}
 		b.WriteString(pageText)
 	}

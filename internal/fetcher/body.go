@@ -178,7 +178,8 @@ func decodeCharset(data []byte, mediaType, contentType string, limit int64) ([]b
 	enc, name, certain := charset.DetermineEncoding(sniff, contentType)
 	if name == "windows-1252" && !certain && containsNonASCII(data) && utf8.Valid(data) {
 		// The sniff window cut off the UTF-8 bytes, so the default was a guess and the full body is UTF-8.
-		return data, "utf-8", nil
+		// Fall through to the utf-8 branch so BOM trimming and the size limit check run uniformly.
+		name = "utf-8"
 	}
 	if name == "utf-8" && utf8.Valid(data) {
 		// Valid UTF-8 decodes to the same bytes, so the data is returned without a copy. Only the BOM is cut.

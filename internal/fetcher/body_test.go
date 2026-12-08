@@ -364,6 +364,27 @@ func TestDecodeCharset(t *testing.T) {
 	}
 }
 
+// TestDecodeCharsetUTF8FallbackEnforcesLimit checks that when the sniff window is pure ASCII (causing
+// DetermineEncoding to guess windows-1252) and the tail contains valid UTF-8, the UTF-8 fallback still enforces limit.
+func TestDecodeCharsetUTF8FallbackEnforcesLimit(t *testing.T) {
+	t.Parallel()
+
+	input := []byte(strings.Repeat("a", textSniffBytes+200) + "café")
+
+	got, charsetName, err := decodeCharset(input, "text/html", "text/html", int64(len(input)))
+	if err != nil {
+		t.Fatalf("decodeCharset at exact limit: %v", err)
+	}
+	if charsetName != "utf-8" || !bytes.Equal(got, input) {
+		t.Fatalf("decodeCharset at exact limit = (%d bytes, %q), want (%d bytes, utf-8)", len(got), charsetName, len(input))
+	}
+
+	_, _, err = decodeCharset(input, "text/html", "text/html", int64(len(input)-1))
+	if code, _ := rcerr.CodeOf(err); code != rcerr.CodeBodyTooLarge {
+		t.Fatalf("decodeCharset over limit error = %v, want %s", err, rcerr.CodeBodyTooLarge)
+	}
+}
+
 func TestDecodeCharsetSniffedUTF8ReplacesInvalidBytes(t *testing.T) {
 	t.Parallel()
 
@@ -586,6 +607,7 @@ func FuzzDecodeCharset(f *testing.F) {
 	f.Add([]byte(`<meta charset="shift_jis">`+"\x82\xa0"), "text/html")
 	f.Add([]byte("\xff\xfeh\x00i\x00"), "text/html; charset=utf-16")
 	f.Add([]byte("\x1b$B$\"\x1b(B"), "text/html; charset=iso-2022-jp")
+	f.Add([]byte(strings.Repeat("a", 1200)+"café"), "text/html")
 	f.Fuzz(func(t *testing.T, data []byte, contentType string) {
 		const limit = 64 << 10
 		mediaType := mediaTypeOf(contentType)

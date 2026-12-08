@@ -338,8 +338,8 @@ func TestRedditHelpers(t *testing.T) {
 		{"yesterday", ""},
 		{"", ""},
 	} {
-		if got := redditDate(tt.in); got != tt.want {
-			t.Errorf("redditDate(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := isoDatePrefix(tt.in); got != tt.want {
+			t.Errorf("isoDatePrefix(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 	for _, tt := range []struct{ in, want string }{
@@ -386,13 +386,10 @@ const redditListingPage = `<!DOCTYPE html><html><head><title>Pond club news</tit
 </main><aside><a href="https://www.reddit.com/r/othersub/">Related community</a></aside></shreddit-app></body></html>`
 
 const redditListingMarkdown = "# Pond club news\n\n" +
-	"1. [**New pond pump**](https://www.reddit.com/r/examplesub/comments/a1/new_pond_pump/)\n" +
-	"   \n" +
-	"   r/examplesub · u/lily\\_pad · 12 points · 3 comments · 2026-03-04\n" +
-	"   \n" +
+	"1. [**New pond pump**](https://www.reddit.com/r/examplesub/comments/a1/new_pond_pump/)  \n" +
+	"   r/examplesub · u/lily\\_pad · 12 points · 3 comments · 2026-03-04  \n" +
 	"   Link: [https://pumps.example/review](https://pumps.example/review)\n" +
-	"2. [**Frog census \\[results\\]**](https://www.reddit.com/r/examplesub/comments/a2/frog_census/)\n" +
-	"   \n" +
+	"2. [**Frog census \\[results\\]**](https://www.reddit.com/r/examplesub/comments/a2/frog_census/)  \n" +
 	"   r/examplesub · u/reed\\_bed · 1 point · 1 comment · 2026-03-05"
 
 func TestRedditListing(t *testing.T) {
@@ -402,6 +399,15 @@ func TestRedditListing(t *testing.T) {
 	if res.Markdown != redditListingMarkdown {
 		t.Fatalf("Markdown =\n%s\n\nwant\n%s", res.Markdown, redditListingMarkdown)
 	}
+	for _, wantLink := range []string{
+		"https://www.reddit.com/r/examplesub/comments/a1/new_pond_pump/",
+		"https://pumps.example/review",
+		"https://www.reddit.com/r/examplesub/comments/a2/frog_census/",
+	} {
+		if !slices.Contains(res.Links, wantLink) {
+			t.Errorf("Links = %v, want %q merged from listing", res.Links, wantLink)
+		}
+	}
 	other := extractFixture(t, "https://forum.example/r/examplesub/", redditListingPage, Options{OnlyMainContent: true})
 	if strings.Contains(other.Markdown, "r/examplesub · u/lily") {
 		t.Fatalf("listing built for another host; Markdown:\n%s", other.Markdown)
@@ -409,5 +415,28 @@ func TestRedditListing(t *testing.T) {
 	empty := strings.ReplaceAll(redditListingPage, "post-title=", "data-title=")
 	if res := extractFixture(t, "https://www.reddit.com/r/examplesub/", empty, Options{OnlyMainContent: true}); strings.Contains(res.Markdown, "1. [**") {
 		t.Fatalf("listing built from posts without titles; Markdown:\n%s", res.Markdown)
+	}
+}
+
+func TestRedditListingSlotTitleFallback(t *testing.T) {
+	t.Parallel()
+
+	page := `<!DOCTYPE html><html><head><title>r/examplesub</title></head><body><main>` +
+		`<shreddit-post permalink="/r/examplesub/comments/b1/from_anchor/" subreddit-prefixed-name="r/examplesub" author="otter" score="5" comment-count="2" created-timestamp="2026-03-06T00:00:00Z">` +
+		`<a slot="title" href="/r/examplesub/comments/b1/from_anchor/">  Title from anchor slot  </a></shreddit-post>` +
+		`<shreddit-post permalink="/r/examplesub/comments/b2/from_heading/" subreddit-prefixed-name="r/examplesub" author="beaver" score="1" comment-count="0">` +
+		`<h1 slot="title">Title from heading slot</h1></shreddit-post>` +
+		`</main></body></html>`
+
+	res := extractFixture(t, "https://www.reddit.com/r/examplesub/", page, Options{OnlyMainContent: true})
+	for _, want := range []string{
+		"[**Title from anchor slot**](https://www.reddit.com/r/examplesub/comments/b1/from_anchor/)",
+		"[**Title from heading slot**](https://www.reddit.com/r/examplesub/comments/b2/from_heading/)",
+		"r/examplesub · u/otter · 5 points · 2 comments · 2026-03-06",
+		"r/examplesub · u/beaver · 1 point · 0 comments",
+	} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Errorf("Markdown lacks %q:\n%s", want, res.Markdown)
+		}
 	}
 }

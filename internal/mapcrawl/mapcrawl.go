@@ -42,6 +42,8 @@ const (
 	maxSitemapNesting = 16
 	// maxRobotsBytes caps the part of robots.txt that is read. Bytes after it are ignored.
 	maxRobotsBytes = 500 << 10
+	// maxRobotsLineBytes caps a single robots.txt line. Longer lines are skipped without aborting parsing.
+	maxRobotsLineBytes = 64 << 10
 	// maxCandidates caps the sitemap URLs buffered before the host, search and limit filters run.
 	maxCandidates = 5000
 	// maxMarkupBytes caps one XML construct: a text run, a tag, a comment, a CDATA section or a processing
@@ -105,6 +107,7 @@ func Map(ctx context.Context, f Fetcher, req Request) (*Result, error) {
 
 	// The final host of the entry page is allowed only after the fetch, so the filters run after it.
 	entryResp, entryErr := f.Fetch(ctx, fetcher.Request{URL: entry.String()})
+	defer releaseResponse(entryResp)
 	if entryErr == nil {
 		c.allowHost(entryResp.FinalURL.Hostname())
 		entryErr = collectPage(ctx, c, entryResp)
@@ -270,30 +273,77 @@ func isHTTP(u *url.URL) bool {
 //
 // A robots.txt that cannot be fetched or does not answer 200 OK yields no directives.
 func robotsSitemaps(ctx context.Context, f Fetcher, origin string) []string {
-	body, err := fetchOK(ctx, f, origin+"/robots.txt")
+	resp, err := fetchOK(ctx, f, origin+"/robots.txt")
 	if err != nil {
 		return nil
 	}
+	defer releaseResponse(resp)
+	return parseRobotsSitemaps(resp.Body)
+}
+
+// parseRobotsSitemaps extracts up to maxRobotsSitemaps absolute http or https Sitemap directives from a robots.txt body.
+//
+// Bytes after maxRobotsBytes are ignored, and any line longer than maxRobotsLineBytes is skipped cleanly so later
+// directives are still read.
+func parseRobotsSitemaps(body []byte) []string {
 	if len(body) > maxRobotsBytes {
 		body = body[:maxRobotsBytes]
 	}
 	var sitemaps []string
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	for scanner.Scan() {
-		key, value, ok := strings.Cut(scanner.Text(), ":")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "sitemap") {
-			continue
+	r := bufio.NewReader(bytes.NewReader(body))
+	for {
+		line, overlong, eof := readRobotsLine(r, maxRobotsLineBytes)
+		if !overlong && len(line) > 0 {
+			key, value, ok := strings.Cut(string(line), ":")
+			if ok && strings.EqualFold(strings.TrimSpace(key), "sitemap") {
+				if u, err := url.Parse(strings.TrimSpace(value)); err == nil && isHTTP(u) {
+					sitemaps = append(sitemaps, u.String())
+					if len(sitemaps) == maxRobotsSitemaps {
+						break
+					}
+				}
+			}
 		}
-		u, err := url.Parse(strings.TrimSpace(value))
-		if err != nil || !isHTTP(u) {
-			continue
-		}
-		sitemaps = append(sitemaps, u.String())
-		if len(sitemaps) == maxRobotsSitemaps {
+		if eof {
 			break
 		}
 	}
 	return sitemaps
+}
+
+// readRobotsLine reads the next line from r. Lines longer than maxLen bytes are drained and reported as overlong
+// without buffering past maxLen.
+func readRobotsLine(r *bufio.Reader, maxLen int) (line []byte, overlong, eof bool) {
+	frag, err := r.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		return bytes.TrimRight(frag, "\r\n"), false, err != nil
+	}
+	var buf []byte
+	if len(frag) > maxLen {
+		overlong = true
+	} else {
+		buf = append([]byte(nil), frag...)
+	}
+	for errors.Is(err, bufio.ErrBufferFull) {
+		frag, err = r.ReadSlice('\n')
+		if overlong {
+			continue
+		}
+		part := frag
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			part = bytes.TrimRight(frag, "\r\n")
+		}
+		if len(part) > maxLen-len(buf) {
+			overlong = true
+			buf = nil
+			continue
+		}
+		buf = append(buf, part...)
+	}
+	if overlong {
+		return nil, true, err != nil
+	}
+	return bytes.TrimRight(buf, "\r\n"), false, err != nil
 }
 
 // sitemapRef is a sitemap URL queued for fetching together with its index depth.
@@ -366,10 +416,12 @@ func collectSitemaps(ctx context.Context, f Fetcher, c *collector, roots []strin
 //
 // A gzip-compressed body is decompressed while it is parsed. Decompressed data over maxSitemapBytes is an error.
 func fetchSitemap(ctx context.Context, f Fetcher, rawURL string) ([]string, []string, error) {
-	body, err := fetchOK(ctx, f, rawURL)
+	resp, err := fetchOK(ctx, f, rawURL)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer releaseResponse(resp)
+	body := resp.Body
 	var r io.Reader = bytes.NewReader(body)
 	if bytes.HasPrefix(body, []byte{0x1f, 0x8b}) {
 		zr, err := gzip.NewReader(r)
@@ -602,14 +654,27 @@ func collectPage(ctx context.Context, c *collector, resp *fetcher.Response) erro
 	return nil
 }
 
-// fetchOK returns the body of rawURL when the fetch succeeds and the response is 200 OK.
-func fetchOK(ctx context.Context, f Fetcher, rawURL string) ([]byte, error) {
+// fetchOK returns the response of rawURL when the fetch succeeds and the response is 200 OK.
+// Callers must release the returned response with releaseResponse; non-200 responses are released here.
+func fetchOK(ctx context.Context, f Fetcher, rawURL string) (*fetcher.Response, error) {
 	resp, err := f.Fetch(ctx, fetcher.Request{URL: rawURL})
 	if err != nil {
+		releaseResponse(resp)
 		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
 	}
+	if resp == nil {
+		return nil, fmt.Errorf("fetch %s: empty response", rawURL)
+	}
 	if resp.Status != http.StatusOK {
+		releaseResponse(resp)
 		return nil, fmt.Errorf("fetch %s: status %d", rawURL, resp.Status)
 	}
-	return resp.Body, nil
+	return resp, nil
+}
+
+// releaseResponse calls resp.Release when present.
+func releaseResponse(resp *fetcher.Response) {
+	if resp != nil && resp.Release != nil {
+		resp.Release()
+	}
 }

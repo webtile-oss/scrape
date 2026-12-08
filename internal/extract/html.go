@@ -60,11 +60,12 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 	root, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		// The parser fails only on nesting deeper than its 512-element stack, so the page is kept as raw HTML.
-		return &Result{RawHTML: string(doc.Body), Metadata: Metadata{MainContentRatio: 1, Warning: fmt.Sprintf("html parse failed: %v", err)}}, nil
+		return &Result{RawHTML: string(doc.Body), Metadata: Metadata{IsHTML: true, MainContentRatio: 1, Warning: fmt.Sprintf("html parse failed: %v", err)}}, nil
 	}
 
 	res := &Result{RawHTML: string(doc.Body)}
 	res.Metadata = readHTMLMetadata(root)
+	res.Metadata.IsHTML = true
 	res.Metadata.MainContentRatio = 1
 	if truncated {
 		res.Metadata.Warning = appendWarning(res.Metadata.Warning, htmlTruncatedWarning)
@@ -102,12 +103,17 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 	}
 	// includeTags take precedence over a site article: the caller chose the content.
 	var thread *html.Node
+	var siteWarning string
 	if opts.OnlyMainContent && len(includes) == 0 {
-		thread = siteArticle(root, doc)
+		thread, siteWarning = siteArticle(root, doc, len(excludes) > 0)
 	}
 	switch {
 	case thread != nil:
 		res.Metadata.MainContentRatio = mainContentRatio(visibleRunes(thread), visibleRunes(content))
+		if siteWarning != "" {
+			res.Metadata.Warning = appendWarning(res.Metadata.Warning, siteWarning)
+		}
+		res.Links = mergeUniqueStrings(res.Links, absoluteURLs(thread, anchorSelector, "href", doc.URL))
 		content = thread
 	case opts.OnlyMainContent:
 		article, ok := mainContent(root, doc.URL)
@@ -123,6 +129,7 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 	if opts.RemoveBase64Images {
 		removeMatching(content, []cascadia.Matcher{dataImageSelector})
 	}
+	res.Metadata.VisibleTextRunes = visibleRunes(content)
 
 	var rendered bytes.Buffer
 	if err := html.Render(&rendered, content); err != nil {
@@ -141,15 +148,19 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 	return res, nil
 }
 
-// siteArticle returns the article of a page whose content readability cannot find, built from the page's own data,
-// or nil for every other page: a Reddit thread from its post and comment elements, a Reddit listing from its post
-// elements, a YouTube watch page from its player response in the raw body.
-func siteArticle(root *html.Node, doc Document) *html.Node {
+// siteArticle returns the article and optional warning of a page whose content readability cannot find, built from the
+// page's own data, or (nil, "") for every other page: a Reddit thread from its post and comment elements, a Reddit
+// listing from its post elements, or a YouTube watch page from its player response in the raw body. When hasExcludes
+// is true, youTubeWatch is skipped because it reads raw body bytes that excludeTags did not filter.
+func siteArticle(root *html.Node, doc Document, hasExcludes bool) (*html.Node, string) {
 	if article := redditThread(root, doc.URL); article != nil {
-		return article
+		return article, ""
 	}
 	if article := redditListing(root, doc.URL, textOf(cascadia.Query(root, titleSelector))); article != nil {
-		return article
+		return article, ""
+	}
+	if hasExcludes {
+		return nil, ""
 	}
 	return youTubeWatch(doc.Body, doc.URL)
 }
@@ -481,4 +492,45 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// mergeUniqueStrings appends items from extra that are not already in base, preserving order.
+func mergeUniqueStrings(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, s := range base {
+		seen[s] = true
+	}
+	for _, s := range extra {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		base = append(base, s)
+	}
+	return base
+}
+
+// isoDatePrefix returns the leading YYYY-MM-DD date prefix of ts (such as 2026-08-28T22:17:00+0000), or "" when ts does
+// not start with one.
+func isoDatePrefix(ts string) string {
+	if len(ts) < len("2006-01-02") {
+		return ""
+	}
+	date := ts[:len("2006-01-02")]
+	for i, r := range date {
+		switch i {
+		case 4, 7:
+			if r != '-' {
+				return ""
+			}
+		default:
+			if r < '0' || r > '9' {
+				return ""
+			}
+		}
+	}
+	return date
 }

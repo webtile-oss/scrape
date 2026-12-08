@@ -18,12 +18,13 @@ import (
 // elements directly when the page is a single Reddit thread.
 
 var (
-	redditPostSelector    = cascadia.MustCompile(`shreddit-post[view-context="CommentsPage"]`)
-	redditFeedSelector    = cascadia.MustCompile("shreddit-post")
-	redditCommentSelector = cascadia.MustCompile("shreddit-comment")
-	redditPostBodySel     = cascadia.MustCompile(`[property="schema:articleBody"]`)
-	redditPostBodyIDSel   = cascadia.MustCompile(`[slot="text-body"] [id$="-post-rtjson-content"]`)
-	redditTitleSelector   = cascadia.MustCompile(`h1[slot="title"]`)
+	redditPostSelector         = cascadia.MustCompile(`shreddit-post[view-context="CommentsPage"]`)
+	redditFeedSelector         = cascadia.MustCompile("shreddit-post")
+	redditCommentSelector      = cascadia.MustCompile("shreddit-comment")
+	redditPostBodySel          = cascadia.MustCompile(`[property="schema:articleBody"]`)
+	redditPostBodyIDSel        = cascadia.MustCompile(`[slot="text-body"] [id$="-post-rtjson-content"]`)
+	redditTitleSelector        = cascadia.MustCompile(`h1[slot="title"]`)
+	redditListingTitleSelector = cascadia.MustCompile(`a[slot="title"], h1[slot="title"]`)
 )
 
 // redditCommentsNote is the note added after the comments when the page holds fewer comments than the post reports.
@@ -92,11 +93,11 @@ func redditThread(root *html.Node, pageURL *url.URL) *html.Node {
 	return article
 }
 
-// redditListing returns a clean list of the posts of a Reddit listing page (a subreddit, the front page, a search),
-// or nil when root is not one: the page must come from reddit.com or a subdomain and hold at least one <shreddit-post>
-// and no comments page post. The list keeps the page order; each item links the post title to its thread and carries
-// a line with subreddit, author, score, comment count and date, and the link of a link post. Promoted posts are
-// <shreddit-ad-post> elements and are left out with the rest of the page.
+// redditListing returns a clean list of the posts of a Reddit <shreddit-post> listing page (a subreddit or the front
+// page), or nil when root is not one: the page must come from reddit.com or a subdomain and hold at least one
+// <shreddit-post> and no comments page post. The list keeps the page order; each item links the post title to its
+// thread and carries a line with subreddit, author, score, comment count and date, and the link of a link post.
+// Promoted posts are <shreddit-ad-post> elements and are left out with the rest of the page.
 func redditListing(root *html.Node, pageURL *url.URL, title string) *html.Node {
 	if pageURL == nil || !isRedditHost(pageURL.Hostname()) || cascadia.Query(root, redditPostSelector) != nil {
 		return nil
@@ -111,33 +112,33 @@ func redditListing(root *html.Node, pageURL *url.URL, title string) *html.Node {
 	}
 	list := element(atom.Ol, "ol")
 	for _, post := range posts {
-		postTitle := strings.TrimSpace(attrOf(post, "post-title"))
+		postTitle := collapseSpace(firstNonEmpty(attrOf(post, "post-title"), textOf(cascadia.Query(post, redditListingTitleSelector))))
 		if postTitle == "" {
 			continue
 		}
 		li := element(atom.Li, "li")
-		head := element(atom.P, "p")
+		p := element(atom.P, "p")
 		if thread, ok := resolveHTTP(pageURL, attrOf(post, "permalink")); ok {
 			a := textElement(atom.A, "a", postTitle)
 			a.Attr = []html.Attribute{{Key: "href", Val: thread}}
 			strong := element(atom.Strong, "strong")
 			strong.AppendChild(a)
-			head.AppendChild(strong)
+			p.AppendChild(strong)
 		} else {
-			head.AppendChild(textElement(atom.Strong, "strong", postTitle))
+			p.AppendChild(textElement(atom.Strong, "strong", postTitle))
 		}
-		li.AppendChild(head)
 		if line := redditPostLine(post); line != "" {
-			li.AppendChild(textElement(atom.P, "p", line))
+			p.AppendChild(element(atom.Br, "br"))
+			p.AppendChild(&html.Node{Type: html.TextNode, Data: line})
 		}
 		if link := redditPostLink(post, pageURL); link != "" {
-			p := element(atom.P, "p")
+			p.AppendChild(element(atom.Br, "br"))
 			p.AppendChild(&html.Node{Type: html.TextNode, Data: "Link: "})
 			a := textElement(atom.A, "a", link)
 			a.Attr = []html.Attribute{{Key: "href", Val: link}}
 			p.AppendChild(a)
-			li.AppendChild(p)
 		}
+		li.AppendChild(p)
 		list.AppendChild(li)
 	}
 	if list.FirstChild == nil {
@@ -163,7 +164,7 @@ func redditPostLine(post *html.Node) string {
 	if count := attrOf(post, "comment-count"); count != "" {
 		parts = append(parts, plural(count, "comment"))
 	}
-	if date := redditDate(attrOf(post, "created-timestamp")); date != "" {
+	if date := isoDatePrefix(attrOf(post, "created-timestamp")); date != "" {
 		parts = append(parts, date)
 	}
 	return strings.Join(parts, " · ")
@@ -237,7 +238,7 @@ func redditCommentHeader(c *html.Node) *html.Node {
 	if score := attrOf(c, "score"); score != "" {
 		rest = append(rest, plural(score, "point"))
 	}
-	if date := redditDate(attrOf(c, "created")); date != "" {
+	if date := isoDatePrefix(attrOf(c, "created")); date != "" {
 		rest = append(rest, date)
 	}
 	if len(rest) > 0 {
@@ -303,28 +304,6 @@ func unwrapRedditSearchLinks(n *html.Node, pageURL *url.URL) {
 		}
 		a.Parent.RemoveChild(a)
 	}
-}
-
-// redditDate returns the date part (YYYY-MM-DD) of a Reddit timestamp such as 2026-08-28T22:17:00.483000+0000, or
-// "" when ts does not start with one.
-func redditDate(ts string) string {
-	if len(ts) < len("2006-01-02") {
-		return ""
-	}
-	date := ts[:len("2006-01-02")]
-	for i, r := range date {
-		switch i {
-		case 4, 7:
-			if r != '-' {
-				return ""
-			}
-		default:
-			if r < '0' || r > '9' {
-				return ""
-			}
-		}
-	}
-	return date
 }
 
 // plural returns "<n> <noun>" with an "s" added to noun unless n is "1" or "-1".

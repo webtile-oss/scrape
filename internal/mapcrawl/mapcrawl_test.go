@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1105,6 +1107,216 @@ func FuzzParseSitemap(f *testing.F) {
 		}
 		if len(pages)+len(children) > maxSitemapLocs {
 			t.Fatalf("parseSitemap returned %d locations, more than %d", len(pages)+len(children), maxSitemapLocs)
+		}
+	})
+}
+
+// countingBudget is a fetcher.BodyReserver that tracks active bytes and concurrent reservations.
+type countingBudget struct {
+	mu        sync.Mutex
+	inUse     int64
+	active    int
+	maxActive int
+	granted   int
+}
+
+type countingReservation struct {
+	b        *countingBudget
+	size     int64
+	released bool
+}
+
+func (b *countingBudget) Reserve(_ context.Context, n int64) (fetcher.BodyReservation, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.inUse += n
+	b.active++
+	b.granted++
+	b.maxActive = max(b.maxActive, b.active)
+	return &countingReservation{b: b, size: n}, nil
+}
+
+func (r *countingReservation) Grow(_ context.Context, extra int64) error {
+	r.b.mu.Lock()
+	defer r.b.mu.Unlock()
+	r.b.inUse += extra
+	r.size += extra
+	return nil
+}
+
+func (r *countingReservation) Release() {
+	r.b.mu.Lock()
+	defer r.b.mu.Unlock()
+	if r.released {
+		return
+	}
+	r.released = true
+	r.b.inUse -= r.size
+	r.b.active--
+}
+
+// TestMapReleasesBodyBudget checks that Map releases every BodyReservation across robots.txt, nested sitemaps,
+// non-200 responses, and the entry page, and releases each robots/sitemap response before fetching the next.
+func TestMapReleasesBodyBudget(t *testing.T) {
+	t.Parallel()
+
+	const xmlType = "application/xml"
+	const htmlType = "text/html; charset=utf-8"
+
+	tests := []struct {
+		name    string
+		routes  map[string]http.HandlerFunc
+		wantErr bool
+	}{
+		{
+			name: "robots nested sitemaps 404 sitemap and 200 entry page",
+			routes: map[string]http.HandlerFunc{
+				"/robots.txt": route("text/plain", "Sitemap: {base}/index.xml\nSitemap: {base}/missing.xml\n"),
+				"/index.xml":  route(xmlType, sitemapIndex("{base}/child1.xml", "{base}/child2.xml")),
+				"/child1.xml": route(xmlType, urlset("{base}/s1")),
+				"/child2.xml": status(http.StatusInternalServerError),
+				"/":           route(htmlType, htmlLinks("/page1")),
+			},
+		},
+		{
+			name: "404 robots 404 sitemap and 404 entry page",
+			routes: map[string]http.HandlerFunc{
+				"/": status(http.StatusNotFound),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := routeServer(t, tc.routes)
+			budget := &countingBudget{}
+			f := newTestFetcher(t, fetcher.Options{BodyReserver: budget})
+
+			res, err := Map(context.Background(), f, Request{URL: srv.URL + "/"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Map error = %v, wantErr %t", err, tc.wantErr)
+			}
+			if !tc.wantErr && len(res.Links) == 0 {
+				t.Fatal("Map returned no links")
+			}
+
+			budget.mu.Lock()
+			inUse, active, maxActive, granted := budget.inUse, budget.active, budget.maxActive, budget.granted
+			budget.mu.Unlock()
+
+			if granted == 0 {
+				t.Fatal("expected at least one body reservation")
+			}
+			if inUse != 0 || active != 0 {
+				t.Fatalf("body budget leaked: inUse=%d active=%d (granted=%d), want 0", inUse, active, granted)
+			}
+			if maxActive > 1 {
+				t.Fatalf("maxActive reservations = %d, want 1 (each response released before next fetch)", maxActive)
+			}
+		})
+	}
+}
+
+// TestRobotsSitemapsSkipsOverlongLines checks that a line longer than 64 KiB in robots.txt is skipped cleanly instead
+// of aborting scanning and dropping later Sitemap directives.
+func TestRobotsSitemapsSkipsOverlongLines(t *testing.T) {
+	t.Parallel()
+
+	longLine := "Disallow: /" + strings.Repeat("a", maxRobotsLineBytes+4096) + "\n"
+	mediumLine := "Sitemap: http://example.test/" + strings.Repeat("b", 5000) + ".xml\n"
+	body := longLine +
+		"Sitemap: http://example.test/after-long.xml\r\n" +
+		mediumLine +
+		"Disallow: /" + strings.Repeat("c", maxRobotsLineBytes+100) + "\n" +
+		"Sitemap: http://example.test/final-no-newline.xml"
+
+	got := parseRobotsSitemaps([]byte(body))
+	want := []string{
+		"http://example.test/after-long.xml",
+		"http://example.test/" + strings.Repeat("b", 5000) + ".xml",
+		"http://example.test/final-no-newline.xml",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parseRobotsSitemaps = %v, want %v", got, want)
+	}
+}
+
+// FuzzRobotsSitemaps feeds arbitrary robots.txt bodies to parseRobotsSitemaps. It must not panic, must respect
+// maxRobotsSitemaps, and must return only absolute http(s) URLs with a host.
+func FuzzRobotsSitemaps(f *testing.F) {
+	f.Add([]byte("User-agent: *\nSitemap: https://example.test/sitemap.xml\n"))
+	f.Add([]byte(strings.Repeat("x", 70<<10) + "\nSitemap: https://example.test/after.xml"))
+	f.Add([]byte("Sitemap: ftp://example.test/a.xml\r\nsitemap: http://example.test/b.xml\r\n"))
+	f.Add([]byte(strings.Repeat("Sitemap: https://example.test/s.xml\n", 15)))
+	f.Add([]byte(""))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		got := parseRobotsSitemaps(body)
+		if len(got) > maxRobotsSitemaps {
+			t.Fatalf("got %d sitemaps, want at most %d", len(got), maxRobotsSitemaps)
+		}
+		for _, raw := range got {
+			u, err := url.Parse(raw)
+			if err != nil || !isHTTP(u) {
+				t.Fatalf("returned non-HTTP URL %q (err=%v)", raw, err)
+			}
+		}
+	})
+}
+
+// FuzzMapCollector feeds arbitrary candidate URLs, search filters, and host rules into collector.add.
+func FuzzMapCollector(f *testing.F) {
+	f.Add("https://www.example.test/a", "docs", true, 5, "https://docs.example.test/intro#top\nhttps://WWW.EXAMPLE.TEST/docs\nftp://example.test/x\njavascript:alert(1)")
+	f.Add("http://127.0.0.1:8080/", "", false, 0, "http://127.0.0.1:8080/a#1\nhttp://127.0.0.1:8080/a#2\nhttp://127.0.0.2:8080/b")
+	f.Add("https://example.test/", "q", false, 2000, "https://example.test/Q?a=1\nhttps://sub.example.test/q\n/relative")
+	f.Fuzz(func(t *testing.T, entryRaw, search string, includeSubdomains bool, limit int, lines string) {
+		entry, err := url.Parse(entryRaw)
+		if err != nil || !isHTTP(entry) {
+			entry, _ = url.Parse("https://www.example.test/")
+		}
+		c := newCollector(entry, Request{
+			Search:            search,
+			IncludeSubdomains: includeSubdomains,
+			Limit:             limit,
+		})
+		for i, line := range strings.Split(lines, "\n") {
+			src := sourceSitemap
+			if i%2 == 1 {
+				src = sourcePage
+			}
+			c.add(line, src)
+		}
+		if len(c.links) > c.limit {
+			t.Fatalf("len(links) = %d, exceeds limit %d", len(c.links), c.limit)
+		}
+		if (len(c.links) == 0) != (len(c.sources) == 0) {
+			t.Fatalf("links=%d sources=%d mismatch", len(c.links), len(c.sources))
+		}
+		seen := make(map[string]bool, len(c.links))
+		lowerSearch := strings.ToLower(search)
+		for _, link := range c.links {
+			if seen[link] {
+				t.Fatalf("duplicate link %q", link)
+			}
+			seen[link] = true
+			if strings.Contains(link, "#") {
+				t.Fatalf("link %q contains fragment", link)
+			}
+			u, err := url.Parse(link)
+			if err != nil || !isHTTP(u) {
+				t.Fatalf("invalid link %q (err=%v)", link, err)
+			}
+			if u.Host != strings.ToLower(u.Host) {
+				t.Fatalf("host %q is not lower-case", u.Host)
+			}
+			if !c.hostAllowed(u.Hostname()) {
+				t.Fatalf("host %q should not have been allowed", u.Hostname())
+			}
+			if !strings.Contains(strings.ToLower(link), lowerSearch) {
+				t.Fatalf("link %q does not match search %q", link, lowerSearch)
+			}
 		}
 	})
 }
