@@ -362,6 +362,10 @@ func TestSetupPlanPrintsCommandsAndStopsWithoutTerminal(t *testing.T) {
 		"    claude mcp add --scope user webtile-scrape -- " + f.exe + " mcp",
 		"Codex CLI (codex): add",
 		"    codex mcp add webtile-scrape -- " + f.exe + " mcp",
+		"Agent skill for Claude Code: add",
+		"    write " + filepath.Join(f.home, ".claude", "skills", "webtile-scrape", "SKILL.md"),
+		"Agent skill for Codex CLI: add",
+		"    write " + filepath.Join(f.home, ".agents", "skills", "webtile-scrape", "SKILL.md"),
 		"update check: off, not asked: no terminal to answer on. Turn it on with: webtile-scrape setup --update-check=on",
 		"No terminal to answer on, so nothing was changed. Run: '" + f.exe + "' setup --harness 'claude,codex' --yes",
 		"",
@@ -1149,10 +1153,16 @@ func TestSetupRerunHintTable(t *testing.T) {
 		command string
 		undo    bool
 		harness string
+		skill   string
 		goos    string
 		want    string
 		wantOK  bool
 	}{
+		// --skill is repeated only when it is not the default user scope.
+		{name: "linux bare user skill", command: setupBareCommand, skill: skillScopeUser, goos: "linux", want: "webtile-scrape setup --yes", wantOK: true},
+		{name: "linux bare project skill undo harness", command: setupBareCommand, undo: true, harness: "claude", skill: skillScopeProject, goos: "linux", want: "webtile-scrape setup --undo --harness 'claude' --skill project --yes", wantOK: true},
+		{name: "windows path skill off", command: `C:\Program Files\webtile-scrape\webtile-scrape.exe`, skill: skillScopeOff, goos: "windows", want: `& "C:\Program Files\webtile-scrape\webtile-scrape.exe" setup --skill off --yes`, wantOK: true},
+
 		// POSIX bare command
 		{name: "linux bare setup", command: setupBareCommand, goos: "linux", want: "webtile-scrape setup --yes", wantOK: true},
 		{name: "linux bare undo", command: setupBareCommand, undo: true, goos: "linux", want: "webtile-scrape setup --undo --yes", wantOK: true},
@@ -1195,10 +1205,10 @@ func TestSetupRerunHintTable(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := setupRerunHint(tt.command, tt.undo, tt.harness, tt.goos)
+			got, ok := setupRerunHint(tt.command, tt.undo, tt.harness, tt.skill, tt.goos)
 			if ok != tt.wantOK || got != tt.want {
-				t.Fatalf("setupRerunHint(%q, undo=%v, harness=%q, %q) = %q, %v; want %q, %v",
-					tt.command, tt.undo, tt.harness, tt.goos, got, ok, tt.want, tt.wantOK)
+				t.Fatalf("setupRerunHint(%q, undo=%v, harness=%q, skill=%q, %q) = %q, %v; want %q, %v",
+					tt.command, tt.undo, tt.harness, tt.skill, tt.goos, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}
@@ -1206,14 +1216,14 @@ func TestSetupRerunHintTable(t *testing.T) {
 
 func TestSetupNoTerminalHintWindowsFallback(t *testing.T) {
 	t.Run("path with double quote keeps setup --yes", func(t *testing.T) {
-		msg := setupNoTerminalHint(`C:\a"b\webtile-scrape.exe`, false, "", "windows")
+		msg := setupNoTerminalHint(`C:\a"b\webtile-scrape.exe`, false, "", "", "windows")
 		if !strings.Contains(msg, "cannot quote") || !strings.Contains(msg, "setup --yes") {
 			t.Fatalf("no-hint message = %q", msg)
 		}
 	})
 
 	t.Run("path with double quote repeats --undo and --harness", func(t *testing.T) {
-		msg := setupNoTerminalHint(`C:\a"b\webtile-scrape.exe`, true, "claude,pi", "windows")
+		msg := setupNoTerminalHint(`C:\a"b\webtile-scrape.exe`, true, "claude,pi", "", "windows")
 		wantArgs := `setup --undo --harness "claude,pi" --yes`
 		if !strings.Contains(msg, "cannot quote") || !strings.Contains(msg, wantArgs) {
 			t.Fatalf("no-hint message = %q, want %q", msg, wantArgs)
@@ -1221,7 +1231,7 @@ func TestSetupNoTerminalHintWindowsFallback(t *testing.T) {
 	})
 
 	t.Run("harness with double quote falls back cleanly", func(t *testing.T) {
-		msg := setupNoTerminalHint(`C:\Program Files\webtile-scrape\webtile-scrape.exe`, false, `clau"de`, "windows")
+		msg := setupNoTerminalHint(`C:\Program Files\webtile-scrape\webtile-scrape.exe`, false, `clau"de`, "", "windows")
 		if !strings.Contains(msg, "cannot quote") || !strings.Contains(msg, "--yes") || strings.Contains(msg, `clau"de`) {
 			t.Fatalf("no-hint message = %q", msg)
 		}
@@ -1245,7 +1255,7 @@ func TestSetupRerunHintRoundTripsThroughSh(t *testing.T) {
 	for _, tt := range setupShellPaths {
 		for _, h := range harnesses {
 			t.Run(tt.name+"/"+h.name, func(t *testing.T) {
-				hint, ok := setupRerunHint(tt.path, true, h.value, "linux")
+				hint, ok := setupRerunHint(tt.path, true, h.value, "", "linux")
 				if !ok {
 					t.Fatalf("setupRerunHint(%q, %q) has no hint", tt.path, h.value)
 				}

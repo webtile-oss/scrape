@@ -359,6 +359,11 @@ grep -qF "claude [mcp] [add] [--scope] [user] [webtile-scrape] [--] [$WORK/bin_s
   || fail "case (g) setup did not register the absolute binary path: $(cat "$SETUP_CALLS")"
 grep -qF 'Claude Code (claude): added' "$WORK/out.log" || fail "case (g) setup did not report the addition: $(cat "$WORK/out.log")"
 [ ! -e "$SETUP_DIR/home/.profile" ] || fail "case (g) changed a profile without --add-to-path"
+# setup also installs the agent skill for Claude Code, naming the absolute path because it is not on PATH.
+SKILL_FILE="$SETUP_DIR/home/.claude/skills/webtile-scrape/SKILL.md"
+grep -qF 'Agent skill for Claude Code: added' "$WORK/out.log" || fail "case (g) setup did not report the skill: $(cat "$WORK/out.log")"
+grep -qF "run it as \`$WORK/bin_setup/webtile-scrape\`" "$SKILL_FILE" \
+  || fail "case (g) the skill does not name the installed binary: $(head -12 "$SKILL_FILE" 2>&1)"
 
 # Case (h): --add-to-path writes one marked PATH line to the bash profile, once. INSTALL_DIR was not on PATH when the script
 # started, so setup registers the absolute path: a terminal that is already open does not see the new profile line.
