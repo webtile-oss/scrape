@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,17 +60,32 @@ const (
 	clientHintBitness = "64"
 )
 
-// captureHTMLFunction serializes the document from an inert copy. It copies every open shadow root into the copy, as a
-// <div data-webtile-scrape-shadow> before the host's light children. Shadow content is flattened recursively, so nested open
-// roots are captured too. Closed shadow roots are not accessible and are skipped.
+// captureHTMLFunction atomically captures the document's location, title, body/loading state and serialized markup from
+// an inert copy. For HTML documents it copies every open shadow root into the copy, as a <div data-webtile-scrape-shadow>
+// before the host's light children. Shadow content is flattened recursively, so nested open roots are captured too. Closed
+// shadow roots are not accessible and are skipped.
 //
 // The copy is made in a document without a browsing context. Copied images, frames and stylesheets therefore load
-// nothing, and the page's subresources are not requested a second time.
+// nothing, and the page's subresources are not requested a second time. Non-HTML XML/SVG documents (where document.body
+// is null once parsed) are serialized through XMLSerializer instead of inert HTML cloning.
 //
-// The function returns an object whose property s holds the serialized document. The object stays in the page: the
-// caller reads s in slices through the object's remote handle, then releases the handle. The function does not cap the
+// If the document has no body (or no documentElement), the function returns immediately with hasBody: false and s: ""
+// without calling inert.importNode.
+//
+// The function returns an object {url, title, hasBody, loading, s} that stays in the page: the caller reads its metadata
+// once and reads s in slices through the object's remote handle, then releases the handle. The function does not cap the
 // document. The caller caps the bytes it reads.
 const captureHTMLFunction = `(() => {
+  const url = location.href;
+  const title = document.title || "";
+  const loading = document.readyState === "loading";
+  const hasBody = !!document.body || (document.contentType !== "text/html" && document.readyState !== "loading" && !!document.documentElement);
+  if (!hasBody || !document.documentElement) {
+    return { url, title, hasBody: false, loading, s: "" };
+  }
+  if (!document.body) {
+    return { url, title, hasBody: true, loading, s: new XMLSerializer().serializeToString(document.documentElement) };
+  }
   const SHADOW_ATTR = "data-webtile-scrape-shadow";
   const inert = document.implementation.createHTMLDocument("");
   const shadowWrapper = (root) => {
@@ -105,11 +122,11 @@ const captureHTMLFunction = `(() => {
   const root = inert.importNode(document.documentElement, true);
   annotate(document.documentElement, root);
   const doctype = "<!DOCTYPE html>";
-  return { s: doctype + root.outerHTML };
+  return { url, title, hasBody: true, loading, s: doctype + root.outerHTML };
 })`
 
-// captureHTMLScript returns the expression that serializes the document. Its value is the object that holds the
-// document, which Runtime.evaluate returns as a remote object.
+// captureHTMLScript returns the expression that atomically captures the document and its metadata. Its value is the
+// object {url, title, hasBody, loading, s}, which Runtime.evaluate returns as a remote object.
 func captureHTMLScript() string {
 	return captureHTMLFunction + "()"
 }
@@ -117,6 +134,18 @@ func captureHTMLScript() string {
 // captureChunkUnits is how many UTF-16 code units one read takes from the page. Text that is not astral takes at most
 // three bytes of UTF-8 per code unit, so one read holds at most 768 KiB.
 const captureChunkUnits = 256 << 10
+
+// documentMetaFunction returns the atomic snapshot metadata and the serialized document's UTF-16 length from the remote
+// object that captureHTMLFunction returned.
+const documentMetaFunction = `function() {
+  return {
+    url: this.url,
+    title: this.title,
+    hasBody: this.hasBody,
+    loading: this.loading,
+    length: this.s.length,
+  };
+}`
 
 // documentLengthFunction returns the length of the serialized document of the object it is called on, in UTF-16 code
 // units.
@@ -210,32 +239,105 @@ func utf16Len(s string) int {
 	return n
 }
 
+// captureMeta is the metadata read from the atomic capture object returned by captureHTMLFunction.
+type captureMeta struct {
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	HasBody bool   `json:"hasBody"`
+	Loading bool   `json:"loading"`
+	Length  int    `json:"length"`
+}
+
+// capturedPage is one atomic snapshot of the tab's document and metadata.
+type capturedPage struct {
+	URL       string
+	Title     string
+	HasBody   bool
+	Loading   bool
+	HTML      string
+	Truncated bool
+}
+
+// captureSource is a documentSource that also exposes the atomic capture metadata.
+type captureSource interface {
+	documentSource
+	meta(ctx context.Context) (captureMeta, error)
+}
+
+// readCapturedPage reads the atomic snapshot metadata from src and, when HasBody is true, reads the serialized document
+// up to budget UTF-8 bytes. src.release is called exactly once on every exit path.
+func readCapturedPage(ctx context.Context, src captureSource, budget int64, chunkUnits int) (capturedPage, error) {
+	meta, err := src.meta(ctx)
+	if err != nil {
+		src.release(ctx)
+		return capturedPage{}, err
+	}
+	if !meta.HasBody {
+		src.release(ctx)
+		return capturedPage{
+			URL:     meta.URL,
+			Title:   meta.Title,
+			HasBody: false,
+			Loading: meta.Loading,
+		}, nil
+	}
+	html, truncated, err := readDocument(ctx, src, budget, chunkUnits)
+	if err != nil {
+		return capturedPage{}, err
+	}
+	return capturedPage{
+		URL:       meta.URL,
+		Title:     meta.Title,
+		HasBody:   meta.HasBody,
+		Loading:   meta.Loading,
+		HTML:      html,
+		Truncated: truncated,
+	}, nil
+}
+
 // pageDocument is a serialized document that the page holds. Its remote object is the object that the capture script
 // returned.
 type pageDocument struct {
 	objectID runtime.RemoteObjectID
 	logger   *slog.Logger
+	// knownLength caches the UTF-16 length read with meta so length avoids a second CDP round-trip.
+	knownLength int
+	hasLength   bool
 }
 
 // onObject returns the call option that makes a function run on the object of d.
-func (d pageDocument) onObject() chromedp.CallOption {
+func (d *pageDocument) onObject() chromedp.CallOption {
 	return func(p *runtime.CallFunctionOnParams) { p.ObjectID = d.objectID }
 }
 
+// meta implements captureSource.
+func (d *pageDocument) meta(ctx context.Context) (captureMeta, error) {
+	m, err := chromedp.Run(ctx, chromedp.CallFunctionOn[captureMeta](documentMetaFunction, d.onObject()))
+	if err != nil {
+		return captureMeta{}, err
+	}
+	d.knownLength = m.Length
+	d.hasLength = true
+	return m, nil
+}
+
 // length implements documentSource.
-func (d pageDocument) length(ctx context.Context) (int, error) {
+func (d *pageDocument) length(ctx context.Context) (int, error) {
+	if d.hasLength {
+		return d.knownLength, nil
+	}
 	return chromedp.Run(ctx, chromedp.CallFunctionOn[int](documentLengthFunction, d.onObject()))
 }
 
 // slice implements documentSource.
-func (d pageDocument) slice(ctx context.Context, start, count int) (string, error) {
+func (d *pageDocument) slice(ctx context.Context, start, count int) (string, error) {
 	return chromedp.Run(ctx, chromedp.CallFunctionOn[string](documentSliceFunction, d.onObject(), start, count))
 }
 
 // release removes the document from the page. It runs on a context that ignores cancellation and is bounded by
 // cleanupTimeout, so a render that has ended still releases the document. A failure is logged: the document then lives
 // until its tab closes.
-func (d pageDocument) release(ctx context.Context) {
+func (d *pageDocument) release(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	err := chromedp.Do(ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
@@ -247,36 +349,96 @@ func (d pageDocument) release(ctx context.Context) {
 	}
 }
 
-// captureHTML serializes the document of the tab and reads it into Go, keeping at most b.maxBodyBytes bytes. It returns
-// the text and whether the document was cut. The page holds the document until the read ends, however it ends. The
-// afterCapture seam runs once the read has ended and the document is released.
-func (b *chromeBrowser) captureHTML(tabCtx context.Context) (string, bool, error) {
+// capturePage atomically captures the tab's URL, title, loading/body state and serialized markup, keeping at most
+// b.maxBodyBytes bytes of UTF-8. The page holds the capture object until the read ends, however it ends. The
+// afterCapture seam runs once the read has ended and the object is released.
+func (b *chromeBrowser) capturePage(tabCtx context.Context) (capturedPage, error) {
 	obj, err := chromedp.Run(tabCtx, chromedp.Evaluate[*runtime.RemoteObject](captureHTMLScript()))
 	if err != nil {
-		return "", false, err
+		return capturedPage{}, err
 	}
 	if obj == nil || obj.ObjectID == "" {
-		return "", false, errors.New("capture script returned no object")
+		return capturedPage{}, errors.New("capture script returned no object")
 	}
-	text, truncated, err := readDocument(tabCtx, pageDocument{objectID: obj.ObjectID, logger: b.logger}, b.maxBodyBytes, captureChunkUnits)
+	doc := &pageDocument{objectID: obj.ObjectID, logger: b.logger}
+	snap, err := readCapturedPage(tabCtx, doc, b.maxBodyBytes, captureChunkUnits)
 	if b.afterCapture != nil {
 		b.afterCapture(tabCtx, obj.ObjectID)
 	}
-	return text, truncated, err
+	return snap, err
 }
 
-// bodyTextLengthScript returns the text length of the body, which the settle phase watches for changes, or -1 while the
-// document is still being parsed (readyState "loading"), which is never settled.
-const bodyTextLengthScript = `document.readyState === "loading" ? -1 : (document.body ? document.body.textContent.length : 0)`
-
-// documentStateScript returns whether the document has a body and whether it is still being parsed.
-const documentStateScript = `({hasBody: !!document.body, loading: document.readyState === "loading"})`
-
-// documentState is the result of documentStateScript.
-type documentState struct {
-	HasBody bool `json:"hasBody"`
-	Loading bool `json:"loading"`
+// isNavigationCaptureErr reports whether err is a transient CDP evaluation failure caused by a navigation destroying
+// the tab's execution context or remote capture object.
+func isNavigationCaptureErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"execution context was destroyed",
+		"cannot find context with specified id",
+		"cannot find default execution context",
+		"inspected target navigated",
+		"could not find object with given id",
+		"navigation is in progress",
+		"navigation in progress",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
+
+// captureWithRetry runs capture once and, if a late navigation tore down the execution context (or committed a fresh
+// body-less document right after settle returned) while tabCtx is still live, settles once more and retries capture
+// once. It returns the failing step name alongside any error.
+func captureWithRetry(
+	tabCtx context.Context,
+	st *tabState,
+	settle func(context.Context) error,
+	capture func(context.Context) (capturedPage, error),
+) (capturedPage, string, error) {
+	commits := st.commitCount()
+	snap, err := capture(tabCtx)
+	shouldRetry := false
+	if err != nil {
+		shouldRetry = tabCtx.Err() == nil && isNavigationCaptureErr(err)
+	} else if !snap.HasBody && !isErrorPage(snap.URL) && st.commitCount() != commits {
+		shouldRetry = tabCtx.Err() == nil
+	}
+	if !shouldRetry {
+		if err != nil {
+			return capturedPage{}, "capture HTML", err
+		}
+		return snap, "", nil
+	}
+	if err := settle(tabCtx); err != nil {
+		return capturedPage{}, "settle page", err
+	}
+	snap, err = capture(tabCtx)
+	if err != nil {
+		return capturedPage{}, "capture HTML", err
+	}
+	return snap, "", nil
+}
+
+// bodyTextLengthScript returns the text length that the settle phase watches for changes, or -1 while the document is
+// still being parsed (readyState "loading") or has no body yet. Valid non-HTML documents (such as XML or SVG, where
+// document.body is null) report documentElement's text length once parsed.
+const bodyTextLengthScript = `(() => {
+  if (document.readyState === "loading") {
+    return -1;
+  }
+  if (document.body) {
+    return (document.body.textContent || "").length;
+  }
+  if (document.contentType !== "text/html" && document.documentElement) {
+    return (document.documentElement.textContent || "").length;
+  }
+  return -1;
+})()`
 
 // stillLoadingWarning is the render warning for a document captured while it was still being parsed.
 const stillLoadingWarning = "the page was still loading when it was captured; content may be missing"
@@ -361,6 +523,7 @@ type docResponse struct {
 	url         string
 	status      int64
 	contentType string
+	headers     http.Header
 }
 
 // tabState is the state that the event handlers of one tab share.
@@ -385,6 +548,9 @@ type tabState struct {
 
 	mu      sync.Mutex
 	pending map[network.RequestID]struct{}
+	// pendingMainDoc holds the request ids of main-frame document requests still in flight so settle can extend its
+	// cap while a late navigation is waiting for response headers.
+	pendingMainDoc map[network.RequestID]struct{}
 	// paused holds the requests that the tab paused and that no answer has released yet.
 	paused map[fetch.RequestID]struct{}
 	// tainted is set once a main-frame document request or commit of this render is off the site of origin. It is never
@@ -440,6 +606,7 @@ func (st *tabState) handle(tabCtx context.Context) func(ev any) {
 					url:         e.Response.URL,
 					status:      e.Response.Status,
 					contentType: contentTypeOf(e.Response),
+					headers:     responseHeadersOf(e.Response.Headers),
 				})
 				st.mu.Unlock()
 			}
@@ -462,6 +629,7 @@ func (st *tabState) finishRequest(id network.RequestID) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	delete(st.pending, id)
+	delete(st.pendingMainDoc, id)
 }
 
 // pendingCount returns the number of XHR, fetch, script and main-frame document requests still in flight.
@@ -469,6 +637,13 @@ func (st *tabState) pendingCount() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return len(st.pending)
+}
+
+// hasPendingMainDoc reports whether a main-frame document request is still in flight.
+func (st *tabState) hasPendingMainDoc() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.pendingMainDoc) > 0
 }
 
 // setMainFrame records the frame id of the tab's main frame.
@@ -489,7 +664,14 @@ func (st *tabState) recordMainDocumentRequest(id network.RequestID, frame cdp.Fr
 	}
 	// A main-frame navigation in flight is pending work for the settle phase, like an XHR: a page that navigates
 	// itself (a bot check that solved itself, a script redirect) is not settled until the new document has loaded.
+	if st.pending == nil {
+		st.pending = make(map[network.RequestID]struct{})
+	}
 	st.pending[id] = struct{}{}
+	if st.pendingMainDoc == nil {
+		st.pendingMainDoc = make(map[network.RequestID]struct{})
+	}
+	st.pendingMainDoc[id] = struct{}{}
 	if host := hostOf(rawURL); host != "" {
 		st.docHosts = append(st.docHosts, host)
 	}
@@ -565,7 +747,9 @@ func (st *tabState) committedDocument() (docResponse, bool) {
 	}
 	for i := len(st.docs) - 1; i >= 0; i-- {
 		if st.docs[i].loader == st.committed {
-			return st.docs[i], true
+			doc := st.docs[i]
+			doc.headers = doc.headers.Clone()
+			return doc, true
 		}
 	}
 	return docResponse{}, false
@@ -799,20 +983,21 @@ func (b *chromeBrowser) Render(ctx context.Context, req RenderRequest) (*RenderR
 	defer tabCancel()
 
 	st := &tabState{
-		logger:       b.logger,
-		proxyUser:    proxyUser,
-		proxyPass:    proxyPass,
-		revoke:       revokeProxy,
-		blockMedia:   req.BlockMedia,
-		screenshot:   req.Screenshot,
-		origin:       origin,
-		headers:      withoutCookie(req.Headers),
-		continueAuth: sendContinueWithAuth,
-		domContent:   make(chan struct{}),
-		pending:      make(map[network.RequestID]struct{}),
-		paused:       make(map[fetch.RequestID]struct{}),
-		leftSite:     make(map[network.RequestID]struct{}),
-		docHosts:     []string{asciiHost(origin.Hostname())},
+		logger:         b.logger,
+		proxyUser:      proxyUser,
+		proxyPass:      proxyPass,
+		revoke:         revokeProxy,
+		blockMedia:     req.BlockMedia,
+		screenshot:     req.Screenshot,
+		origin:         origin,
+		headers:        withoutCookie(req.Headers),
+		continueAuth:   sendContinueWithAuth,
+		domContent:     make(chan struct{}),
+		pending:        make(map[network.RequestID]struct{}),
+		pendingMainDoc: make(map[network.RequestID]struct{}),
+		paused:         make(map[fetch.RequestID]struct{}),
+		leftSite:       make(map[network.RequestID]struct{}),
+		docHosts:       []string{asciiHost(origin.Hostname())},
 	}
 	if err := chromedp.Listen(tabCtx, st.handle(tabCtx)); err != nil {
 		return nil, renderFailure(ctx, b.rootCtx, err, "open tab")
@@ -846,55 +1031,93 @@ func (b *chromeBrowser) Render(ctx context.Context, req RenderRequest) (*RenderR
 		return nil, renderFailure(ctx, b.rootCtx, err, "settle page")
 	}
 
-	finalURL, err := chromedp.Run(tabCtx, chromedp.Location())
+	snap, step, err := captureWithRetry(
+		tabCtx,
+		st,
+		func(ctx context.Context) error { return b.settle(ctx, st, req.WaitFor) },
+		b.capturePage,
+	)
 	if err != nil {
-		return nil, renderFailure(ctx, b.rootCtx, err, "read location")
+		if host, code, ok := b.blocks.since(st.documentHosts(), started); ok {
+			doc, hasDoc := st.committedDocument()
+			if blockFailsRender(code, "", doc, hasDoc) {
+				return nil, blockedError(host, code)
+			}
+		}
+		return nil, renderFailure(ctx, b.rootCtx, err, step)
 	}
 	doc, hasDoc := st.committedDocument()
-	if host, code, ok := b.blocks.since(st.documentHosts(), started); ok && blockFailsRender(code, finalURL, doc, hasDoc) {
+	if host, code, ok := b.blocks.since(st.documentHosts(), started); ok && blockFailsRender(code, snap.URL, doc, hasDoc) {
 		return nil, blockedError(host, code)
 	}
-	if isErrorPage(finalURL) {
+	if isErrorPage(snap.URL) {
 		return nil, rcerr.New(rcerr.CodeFetchFailed, "navigation failed: "+st.failedDocumentText())
 	}
 
-	result := &RenderResult{FinalURL: finalURL}
-	if hasDoc {
-		result.StatusCode = int(doc.status)
-		result.ContentType = doc.contentType
-	}
-	state, err := chromedp.Run(tabCtx, chromedp.Evaluate[documentState](documentStateScript))
+	result, err := renderResultFromSnapshot(snap, doc, hasDoc)
 	if err != nil {
-		return nil, renderFailure(ctx, b.rootCtx, err, "read document state")
+		return nil, err
 	}
-	if !state.HasBody {
+	if err := attachScreenshot(tabCtx, result, req, fullPageScreenshot, func(ctx context.Context) ([]byte, error) {
+		return chromedp.Run(ctx, chromedp.CaptureScreenshot())
+	}); err != nil {
+		return nil, renderFailure(ctx, b.rootCtx, err, "capture screenshot")
+	}
+	return result, nil
+}
+
+// renderResultFromSnapshot builds a RenderResult from one atomic page snapshot and the committed document metadata.
+// It fails with UPSTREAM_TIMEOUT when the snapshot has no body.
+func renderResultFromSnapshot(snap capturedPage, doc docResponse, hasDoc bool) (*RenderResult, error) {
+	if !snap.HasBody {
 		// The main frame had parsed only the head of its document (a navigation that started late, or a parser-blocking
 		// script that never finished): there is no page to return.
 		return nil, rcerr.New(rcerr.CodeUpstreamTimeout, "the page had not loaded its body when the settle time ran out")
 	}
-	if state.Loading {
+	result := &RenderResult{
+		FinalURL:  snap.URL,
+		HTML:      snap.HTML,
+		Title:     snap.Title,
+		Truncated: snap.Truncated,
+	}
+	if hasDoc {
+		result.StatusCode = int(doc.status)
+		result.ContentType = doc.contentType
+		result.Headers = doc.headers.Clone()
+	}
+	if snap.Loading {
 		result.Warnings = append(result.Warnings, stillLoadingWarning)
 	}
-	html, truncated, err := b.captureHTML(tabCtx)
-	if err != nil {
-		return nil, renderFailure(ctx, b.rootCtx, err, "capture HTML")
-	}
-	result.HTML = html
-	result.Truncated = truncated
-	if result.Title, err = chromedp.Run(tabCtx, chromedp.Title()); err != nil {
-		return nil, renderFailure(ctx, b.rootCtx, err, "read title")
-	}
-	if req.Screenshot {
-		if req.ScreenshotFullPage {
-			result.Screenshot, result.Warnings, err = fullPageScreenshot(tabCtx, deviceScale(req.Mobile))
-		} else {
-			result.Screenshot, err = chromedp.Run(tabCtx, chromedp.CaptureScreenshot())
-		}
-		if err != nil {
-			return nil, renderFailure(ctx, b.rootCtx, err, "capture screenshot")
-		}
-	}
 	return result, nil
+}
+
+// attachScreenshot populates result.Screenshot for req and appends any screenshot warnings to result.Warnings without
+// overwriting earlier render warnings such as stillLoadingWarning.
+func attachScreenshot(
+	tabCtx context.Context,
+	result *RenderResult,
+	req RenderRequest,
+	takeFullPage func(context.Context, float64) ([]byte, []string, error),
+	takeViewport func(context.Context) ([]byte, error),
+) error {
+	if !req.Screenshot {
+		return nil
+	}
+	if req.ScreenshotFullPage {
+		png, shotWarnings, err := takeFullPage(tabCtx, deviceScale(req.Mobile))
+		if err != nil {
+			return err
+		}
+		result.Screenshot = png
+		result.Warnings = append(result.Warnings, shotWarnings...)
+		return nil
+	}
+	png, err := takeViewport(tabCtx)
+	if err != nil {
+		return err
+	}
+	result.Screenshot = png
+	return nil
 }
 
 // setupTab enables the domains the render needs and applies the request's emulation. It returns the frame id of the
@@ -954,14 +1177,43 @@ func (b *chromeBrowser) setupTab(tabCtx context.Context, req RenderRequest, cook
 	return mainFrame, err
 }
 
+// settleConfig holds the timing bounds of settlePage. Production uses defaultSettleConfig; tests shorten them.
+type settleConfig struct {
+	poll       time.Duration
+	stable     time.Duration
+	cap        time.Duration
+	extensions int
+}
+
+var defaultSettleConfig = settleConfig{
+	poll:       settlePoll,
+	stable:     settleStable,
+	cap:        settleCap,
+	extensions: settleExtensions,
+}
+
 // settle waits until no XHR, fetch, script or main-frame navigation is pending, the document is no longer being
 // parsed, and the body text has stayed the same for settleStable, then waits waitFor more. The settle phase stops after
-// settleCap; the cap restarts up to settleExtensions times when the main frame committed a new document during it or
-// is still parsing one. The caller's context ends it earlier.
+// settleCap; the cap restarts up to settleExtensions times when the main frame committed a new document during it, is
+// still parsing one, or has a main-frame document request in flight. The caller's context ends it earlier.
 func (b *chromeBrowser) settle(tabCtx context.Context, st *tabState, waitFor time.Duration) error {
-	capTimer := time.NewTimer(settleCap)
+	return settlePage(tabCtx, st, waitFor, defaultSettleConfig, func(ctx context.Context) (int, error) {
+		return chromedp.Run(ctx, chromedp.Evaluate[int](bodyTextLengthScript))
+	})
+}
+
+// settlePage implements settle with injectable timing and text-length evaluation so unit tests can exercise
+// mid-navigation evaluation errors and cap extensions deterministically.
+func settlePage(
+	tabCtx context.Context,
+	st *tabState,
+	waitFor time.Duration,
+	cfg settleConfig,
+	evalLength func(context.Context) (int, error),
+) error {
+	capTimer := time.NewTimer(cfg.cap)
 	defer capTimer.Stop()
-	poll := time.NewTicker(settlePoll)
+	poll := time.NewTicker(cfg.poll)
 	defer poll.Stop()
 
 	lastLength := -2
@@ -970,28 +1222,41 @@ func (b *chromeBrowser) settle(tabCtx context.Context, st *tabState, waitFor tim
 	extensions := 0
 settle:
 	for {
-		length, err := chromedp.Run(tabCtx, chromedp.Evaluate[int](bodyTextLengthScript))
-		if err == nil && length != lastLength {
-			lastLength = length
+		length, err := evalLength(tabCtx)
+		loading := false
+		if err != nil {
+			if tabCtx.Err() != nil {
+				return tabCtx.Err()
+			}
+			// A mid-navigation Evaluate error (e.g. "Execution context was destroyed") means the tab is
+			// transitioning documents. Treat it as loading and reset stability so settle never exits early.
+			loading = true
+			lastLength = -2
 			stableSince = time.Now()
+		} else {
+			if length != lastLength {
+				lastLength = length
+				stableSince = time.Now()
+			}
+			loading = length < 0
 		}
-		loading := err == nil && length < 0
-		if !loading && st.pendingCount() == 0 && time.Since(stableSince) >= settleStable {
+		if !loading && st.pendingCount() == 0 && time.Since(stableSince) >= cfg.stable {
 			break
 		}
 		select {
 		case <-tabCtx.Done():
 			return tabCtx.Err()
 		case <-capTimer.C:
-			// The cap restarts only for a page that is changing documents: a new main-frame commit, or a document
-			// still being parsed. A page that keeps polling in the background settles at the first cap as before.
+			// The cap restarts only for a page that is changing documents: a new main-frame commit, a document
+			// still being parsed, or a main-frame document request still in flight. A page that keeps polling in
+			// the background settles at the first cap as before.
 			now := st.commitCount()
-			if extensions == settleExtensions || (now == commits && !loading) {
+			if extensions == cfg.extensions || (now == commits && !loading && !st.hasPendingMainDoc()) {
 				break settle
 			}
 			extensions++
 			commits = now
-			capTimer.Reset(settleCap)
+			capTimer.Reset(cfg.cap)
 		case <-poll.C:
 		}
 	}
@@ -1112,6 +1377,60 @@ func contentTypeOf(resp *network.Response) string {
 		}
 	}
 	return resp.MimeType
+}
+
+// responseHeadersOf converts CDP network.Headers into a canonicalized http.Header copy. CDP joins repeated response
+// headers with "\n"; each line is added individually via http.Header.Add. Slice values are expanded the same way.
+// Empty keys, HTTP/2 pseudo-headers (":status", etc.), and nil values are skipped.
+func responseHeadersOf(raw network.Headers) http.Header {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(http.Header, len(raw))
+	for _, k := range slices.Sorted(maps.Keys(raw)) {
+		if strings.TrimSpace(k) == "" || strings.HasPrefix(k, ":") {
+			continue
+		}
+		addCDPHeaderValue(out, k, raw[k])
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// addCDPHeaderValue appends one CDP header entry value (string, string slice, any slice, or scalar) to dst.
+func addCDPHeaderValue(dst http.Header, name string, val any) {
+	switch v := val.(type) {
+	case nil:
+		return
+	case string:
+		addCDPHeaderString(dst, name, v)
+	case []string:
+		for _, item := range v {
+			addCDPHeaderString(dst, name, item)
+		}
+	case []any:
+		for _, item := range v {
+			if item == nil {
+				continue
+			}
+			if s, ok := item.(string); ok {
+				addCDPHeaderString(dst, name, s)
+			} else {
+				addCDPHeaderString(dst, name, fmt.Sprint(item))
+			}
+		}
+	default:
+		addCDPHeaderString(dst, name, fmt.Sprint(v))
+	}
+}
+
+// addCDPHeaderString splits a CDP header string on "\n" (stripping any trailing "\r") and adds each value to dst.
+func addCDPHeaderString(dst http.Header, name, value string) {
+	for line := range strings.SplitSeq(value, "\n") {
+		dst.Add(name, strings.TrimSuffix(line, "\r"))
+	}
 }
 
 // ptr returns a pointer to a copy of v.

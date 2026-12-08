@@ -1511,3 +1511,114 @@ func TestIntegrationRenderWithoutBodyIsNotSuccess(t *testing.T) {
 		t.Fatalf("Render() error = %v, HTML %q; want UPSTREAM_TIMEOUT", err, html)
 	}
 }
+
+// TestIntegrationResponseHeadersFollowCommittedDocument checks #8: RenderResult.Headers exposes the HTTP response
+// headers of the last committed main-frame document, including case-insensitive lookup and multi-value headers, without
+// leaking headers from earlier pre-navigation documents.
+func TestIntegrationResponseHeadersFollowCommittedDocument(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("X-Initial-Only", "stale")
+			_, _ = io.WriteString(w, `<html><head><title>First</title></head><body><script>location.href = "/blocked";</script></body></html>`)
+		case "/blocked":
+			w.Header().Set("X-DataDome", "protected")
+			w.Header().Set("Retry-After", "45")
+			w.Header().Add("X-Multi", "alpha")
+			w.Header().Add("X-Multi", "beta")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `<html><head><title>Rate Limited</title></head><body><p>slow down</p></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", Timeout: 60 * time.Second})
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("StatusCode = %d, want 429", res.StatusCode)
+	}
+	if got := res.Headers.Get("X-DataDome"); got != "protected" {
+		t.Errorf("Headers.Get(X-DataDome) = %q, want protected", got)
+	}
+	if got := res.Headers.Get("Retry-After"); got != "45" {
+		t.Errorf("Headers.Get(Retry-After) = %q, want 45", got)
+	}
+	if got := res.Headers.Get("X-Initial-Only"); got != "" {
+		t.Errorf("Headers.Get(X-Initial-Only) = %q, want empty (stale pre-navigation header)", got)
+	}
+	multi := res.Headers.Values("X-Multi")
+	// HTTP/1.1 proxies/browsers may either keep multi-value headers separate or comma-join them; accept both forms.
+	joined := strings.Join(multi, ",")
+	if !strings.Contains(joined, "alpha") || !strings.Contains(joined, "beta") {
+		t.Errorf("Headers.Values(X-Multi) = %q, want alpha and beta", multi)
+	}
+}
+
+// TestIntegrationXMLAndSVGDocumentsRender checks #15: valid non-HTML SVG and XML documents (where document.body is
+// null once parsed) settle and render instead of failing with UPSTREAM_TIMEOUT.
+func TestIntegrationXMLAndSVGDocumentsRender(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.URL.Path {
+		case "/icon.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text x="5" y="20">Hello SVG</text></svg>`)
+		case "/feed.xml":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Example Feed</title><description><![CDATA[<b>Feed body</b>]]></description></channel></rss>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	svgRes := renderOK(t, p, RenderRequest{URL: srv.URL + "/icon.svg", Timeout: 60 * time.Second})
+	if !strings.Contains(svgRes.HTML, "Hello SVG") || !strings.Contains(svgRes.HTML, "<svg") {
+		t.Errorf("SVG HTML = %q, want serialized SVG with Hello SVG", svgRes.HTML)
+	}
+
+	xmlRes := renderOK(t, p, RenderRequest{URL: srv.URL + "/feed.xml", Timeout: 60 * time.Second})
+	if !strings.Contains(xmlRes.HTML, "Example Feed") || !strings.Contains(xmlRes.HTML, "<rss") {
+		t.Errorf("XML HTML = %q, want serialized RSS with Example Feed", xmlRes.HTML)
+	}
+}
+
+// TestIntegrationSettleExtendsCapForInFlightMainDocNavigation checks #14: an interstitial that keeps a solve check
+// running until just before the first settle cap (4.5 s) and then starts navigating to a destination whose response
+// headers arrive past the 5 s cap must extend the cap and return the destination page, not the interstitial.
+func TestIntegrationSettleExtendsCapForInFlightMainDocNavigation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, `<html><head><title>Interstitial</title></head><body><p>Checking browser.</p>`+
+				`<script>fetch("/slow-solve").then(() => { location.href = "/slow-headers"; });</script></body></html>`)
+		case "/slow-solve":
+			time.Sleep(4500 * time.Millisecond)
+			_, _ = io.WriteString(w, "ok")
+		case "/slow-headers":
+			// Delay before sending response headers so the 5 s first settle cap fires while the request is in flight
+			// and before the new document commits.
+			time.Sleep(1500 * time.Millisecond)
+			_, _ = io.WriteString(w, `<html><head><title>Destination</title></head><body><p>arrived past first cap</p></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", Timeout: 60 * time.Second})
+	if !strings.HasSuffix(res.FinalURL, "/slow-headers") {
+		t.Errorf("FinalURL = %q, want suffix /slow-headers", res.FinalURL)
+	}
+	if !strings.Contains(res.HTML, "arrived past first cap") {
+		t.Fatalf("HTML lacks destination page after cap extension: %q", res.HTML)
+	}
+}

@@ -2,13 +2,16 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -30,17 +33,18 @@ func newTabState(t *testing.T, origin string, headers map[string]string, answers
 		t.Fatalf("parse origin %q: %v", origin, err)
 	}
 	return &tabState{
-		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		proxyUser:  proxyUsername,
-		proxyPass:  "proxy-secret",
-		revoke:     func() {},
-		origin:     originURL,
-		headers:    headers,
-		domContent: make(chan struct{}),
-		pending:    make(map[network.RequestID]struct{}),
-		paused:     make(map[fetch.RequestID]struct{}),
-		leftSite:   make(map[network.RequestID]struct{}),
-		docHosts:   []string{hostOf(origin)},
+		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		proxyUser:      proxyUsername,
+		proxyPass:      "proxy-secret",
+		revoke:         func() {},
+		origin:         originURL,
+		headers:        headers,
+		domContent:     make(chan struct{}),
+		pending:        make(map[network.RequestID]struct{}),
+		pendingMainDoc: make(map[network.RequestID]struct{}),
+		paused:         make(map[fetch.RequestID]struct{}),
+		leftSite:       make(map[network.RequestID]struct{}),
+		docHosts:       []string{hostOf(origin)},
 		continueAuth: func(_ context.Context, params fetch.ContinueWithAuthParams) error {
 			*answers = append(*answers, params)
 			return nil
@@ -502,17 +506,33 @@ func hasHeader(entries []*fetch.HeaderEntry, name, value string) bool {
 	return false
 }
 
-// TestCaptureHTMLScriptReturnsDocumentObject checks that the capture script returns an object whose property s holds the
-// serialized document, and that the script takes no cap: the cap applies to the bytes that the read takes.
+// TestCaptureHTMLScriptReturnsDocumentObject checks that the capture script atomically returns {url, title, hasBody,
+// loading, s}, guards against a missing body or null documentElement before calling inert.importNode, supports
+// non-HTML XML/SVG documents, and takes no cap: the cap applies to the bytes that the read takes.
 func TestCaptureHTMLScriptReturnsDocumentObject(t *testing.T) {
 	t.Parallel()
 
 	script := captureHTMLScript()
-	if !strings.Contains(script, "return { s: doctype + root.outerHTML };") {
-		t.Fatal("capture script does not return the document in the property s")
+	for _, want := range []string{
+		`const hasBody = !!document.body || (document.contentType !== "text/html" && document.readyState !== "loading" && !!document.documentElement);`,
+		`if (!hasBody || !document.documentElement)`,
+		`return { url, title, hasBody: false, loading, s: "" };`,
+		`return { url, title, hasBody: true, loading, s: doctype + root.outerHTML };`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("capture script lacks %q", want)
+		}
+	}
+	guardIdx := strings.Index(script, "if (!hasBody || !document.documentElement)")
+	importIdx := strings.Index(script, "inert.importNode(document.documentElement, true)")
+	if guardIdx < 0 || importIdx < 0 || guardIdx >= importIdx {
+		t.Fatalf("null documentElement guard (idx %d) must run before inert.importNode (idx %d)", guardIdx, importIdx)
 	}
 	if !strings.HasSuffix(script, "})()") {
 		t.Fatalf("capture script is not an immediately invoked function: suffix %q", script[max(0, len(script)-12):])
+	}
+	if !strings.Contains(bodyTextLengthScript, `document.contentType !== "text/html"`) || !strings.Contains(bodyTextLengthScript, `document.documentElement.textContent`) {
+		t.Fatalf("bodyTextLengthScript does not support non-HTML XML/SVG documents: %q", bodyTextLengthScript)
 	}
 }
 
@@ -1053,5 +1073,748 @@ func TestBlockFailsRender(t *testing.T) {
 				t.Fatalf("blockFailsRender(%s, %q, status=%d, hasDoc=%t) = %t, want %t", tt.code, tt.finalURL, tt.doc.status, tt.hasDoc, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestTabStatePendingMainDoc checks that only main-frame document requests set hasPendingMainDoc, that sub-frame
+// documents and XHR/fetch/script requests do not, and that both EventLoadingFinished and EventLoadingFailed clear it.
+func TestTabStatePendingMainDoc(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	deliver := st.handle(context.Background())
+
+	if st.hasPendingMainDoc() {
+		t.Fatal("hasPendingMainDoc() = true before any request")
+	}
+
+	// Sub-frame document and non-document requests must not mark a main-frame navigation in flight.
+	deliver(&network.EventRequestWillBeSent{RequestID: "sub-doc", FrameID: "child", Type: network.ResourceTypeDocument, Request: &network.Request{URL: "http://site.example/frame"}})
+	deliver(&network.EventRequestWillBeSent{RequestID: "xhr-1", FrameID: "main", Type: network.ResourceTypeXHR, Request: &network.Request{URL: "http://site.example/api"}})
+	deliver(&network.EventRequestWillBeSent{RequestID: "script-1", FrameID: "main", Type: network.ResourceTypeScript, Request: &network.Request{URL: "http://site.example/app.js"}})
+	if st.hasPendingMainDoc() {
+		t.Fatal("hasPendingMainDoc() = true for sub-frame document and subresources, want false")
+	}
+	if got := st.pendingCount(); got != 2 {
+		t.Fatalf("pendingCount() = %d, want 2 (xhr and script)", got)
+	}
+
+	// Main-frame document requests (including redirect hops reusing the same RequestID) set hasPendingMainDoc.
+	deliver(&network.EventRequestWillBeSent{RequestID: "doc-1", FrameID: "main", Type: network.ResourceTypeDocument, Request: &network.Request{URL: "http://site.example/hop1"}})
+	deliver(&network.EventRequestWillBeSent{RequestID: "doc-1", FrameID: "main", Type: network.ResourceTypeDocument, Request: &network.Request{URL: "http://site.example/hop2"}})
+	deliver(&network.EventRequestWillBeSent{RequestID: "doc-2", FrameID: "main", Type: network.ResourceTypeDocument, Request: &network.Request{URL: "http://site.example/next"}})
+	if !st.hasPendingMainDoc() {
+		t.Fatal("hasPendingMainDoc() = false with two main-frame document requests in flight")
+	}
+	if got := st.pendingCount(); got != 4 {
+		t.Fatalf("pendingCount() = %d, want 4", got)
+	}
+
+	// Clearing one leaves the other in flight.
+	deliver(&network.EventLoadingFinished{RequestID: "doc-1"})
+	if !st.hasPendingMainDoc() {
+		t.Fatal("hasPendingMainDoc() = false while doc-2 is still in flight")
+	}
+
+	// Loading failure clears the remaining main-frame document request.
+	deliver(&network.EventLoadingFailed{RequestID: "doc-2", Type: network.ResourceTypeDocument, ErrorText: "net::ERR_ABORTED"})
+	if st.hasPendingMainDoc() {
+		t.Fatal("hasPendingMainDoc() = true after all main-frame document requests ended")
+	}
+	if got := st.pendingCount(); got != 2 {
+		t.Fatalf("pendingCount() = %d, want 2 remaining subresources", got)
+	}
+}
+
+// TestSettlePageMidNavigationEvaluateError checks B1: when Evaluate fails mid-navigation while tabCtx is still active,
+// settle treats the page as loading, resets stableSince, and never breaks out early on the error.
+func TestSettlePageMidNavigationEvaluateError(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	deliver := st.handle(context.Background())
+	// Hold a pending XHR briefly so the first stable readings accumulate past cfg.stable, reproducing the race where
+	// pending drops to 0 right as the navigation destroys the old execution context.
+	deliver(&network.EventRequestWillBeSent{RequestID: "xhr-1", FrameID: "main", Type: network.ResourceTypeXHR, Request: &network.Request{URL: "http://site.example/solve"}})
+
+	cfg := settleConfig{
+		poll:       5 * time.Millisecond,
+		stable:     20 * time.Millisecond,
+		cap:        250 * time.Millisecond,
+		extensions: 2,
+	}
+
+	var calls atomic.Int32
+	var sawNewDoc atomic.Bool
+	eval := func(context.Context) (int, error) {
+		n := calls.Add(1)
+		switch {
+		case n <= 6:
+			return 100, nil
+		case n == 7:
+			// XHR finished and navigation immediately destroys execution context.
+			deliver(&network.EventLoadingFinished{RequestID: "xhr-1"})
+			return 0, errors.New("Execution context was destroyed")
+		case n <= 10:
+			return 0, errors.New("Cannot find context with specified id")
+		default:
+			sawNewDoc.Store(true)
+			return 100, nil // Same length as old doc; must still wait cfg.stable after recovery.
+		}
+	}
+
+	err := settlePage(context.Background(), st, 0, cfg, eval)
+	if err != nil {
+		t.Fatalf("settlePage() error = %v", err)
+	}
+	if !sawNewDoc.Load() {
+		t.Fatalf("settlePage() exited early on Evaluate error after %d calls without waiting for new document", calls.Load())
+	}
+	if got := calls.Load(); got < 14 {
+		t.Fatalf("settlePage() settled after only %d calls; expected stability wait after recovery", got)
+	}
+}
+
+// TestSettlePageReturnsContextErrorWhenTabDone checks that an Evaluate error after tabCtx cancellation returns
+// tabCtx.Err() immediately instead of treating it as a transient mid-navigation error.
+func TestSettlePageReturnsContextErrorWhenTabDone(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+
+	tabCtx, cancel := context.WithCancel(context.Background())
+	var calls atomic.Int32
+	eval := func(context.Context) (int, error) {
+		calls.Add(1)
+		cancel()
+		return 0, errors.New("context canceled")
+	}
+
+	err := settlePage(tabCtx, st, 0, settleConfig{poll: 5 * time.Millisecond, stable: 20 * time.Millisecond, cap: time.Second, extensions: 2}, eval)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("settlePage() error = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("eval calls = %d, want 1", got)
+	}
+}
+
+// TestSettlePageExtendsCapForPendingMainDoc checks #14: when capTimer fires with loading == false and commits unchanged
+// while a main-frame document request is still in flight, settle extends the cap instead of breaking out early.
+func TestSettlePageExtendsCapForPendingMainDoc(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	deliver := st.handle(context.Background())
+	deliver(&network.EventRequestWillBeSent{RequestID: "nav-1", FrameID: "main", Type: network.ResourceTypeDocument, Request: &network.Request{URL: "http://site.example/real"}})
+
+	cfg := settleConfig{
+		poll:       5 * time.Millisecond,
+		stable:     15 * time.Millisecond,
+		cap:        40 * time.Millisecond,
+		extensions: 2,
+	}
+
+	// Finish the main-frame document request after the first cap (65ms > 40ms) but well within the first extension.
+	var docLoaded atomic.Bool
+	go func() {
+		time.Sleep(65 * time.Millisecond)
+		docLoaded.Store(true)
+		deliver(&network.EventLoadingFinished{RequestID: "nav-1"})
+	}()
+
+	var sawLoaded atomic.Bool
+	eval := func(context.Context) (int, error) {
+		if docLoaded.Load() {
+			sawLoaded.Store(true)
+			return 500, nil
+		}
+		return 50, nil
+	}
+
+	if err := settlePage(context.Background(), st, 0, cfg, eval); err != nil {
+		t.Fatalf("settlePage() error = %v", err)
+	}
+	if !sawLoaded.Load() {
+		t.Fatal("settlePage() broke at the first cap instead of extending while a main-frame document request was in flight")
+	}
+}
+
+// TestSettlePageDoesNotExtendCapForXHROnly checks that an endless background XHR (with no pending main-frame document
+// request, no new commit, and loading == false) still stops at the first cap without consuming extensions.
+func TestSettlePageDoesNotExtendCapForXHROnly(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	deliver := st.handle(context.Background())
+	deliver(&network.EventRequestWillBeSent{RequestID: "xhr-poll", FrameID: "main", Type: network.ResourceTypeXHR, Request: &network.Request{URL: "http://site.example/poll"}})
+
+	cfg := settleConfig{
+		poll:       5 * time.Millisecond,
+		stable:     15 * time.Millisecond,
+		cap:        50 * time.Millisecond,
+		extensions: 2,
+	}
+
+	started := time.Now()
+	err := settlePage(context.Background(), st, 0, cfg, func(context.Context) (int, error) { return 42, nil })
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("settlePage() error = %v", err)
+	}
+	// With 2 extensions, extending would wait ~150ms. Stopping at the first cap finishes around 50ms.
+	if elapsed >= 120*time.Millisecond {
+		t.Fatalf("settlePage() took %v for XHR-only pending request, want break at first cap (~50ms)", elapsed)
+	}
+}
+
+// TestSettlePageCapsExtensionsWhenMainDocNeverFinishes checks that even with a perpetually pending main-frame document
+// request, settle stops after cfg.extensions restarts rather than hanging forever.
+func TestSettlePageCapsExtensionsWhenMainDocNeverFinishes(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	st.handle(context.Background())(&network.EventRequestWillBeSent{
+		RequestID: "stuck-nav",
+		FrameID:   "main",
+		Type:      network.ResourceTypeDocument,
+		Request:   &network.Request{URL: "http://site.example/stuck"},
+	})
+
+	cfg := settleConfig{
+		poll:       5 * time.Millisecond,
+		stable:     10 * time.Millisecond,
+		cap:        25 * time.Millisecond,
+		extensions: 2,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	if err := settlePage(ctx, st, 0, cfg, func(context.Context) (int, error) { return 10, nil }); err != nil {
+		t.Fatalf("settlePage() error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 60*time.Millisecond {
+		t.Fatalf("settlePage() exited in %v, want at least 2 extensions (~75ms)", elapsed)
+	}
+}
+
+// TestResponseHeadersOf checks conversion of CDP network.Headers into canonicalized http.Header, including nil/empty
+// inputs, case-insensitivity, newline-separated multi-value headers, slices, pseudo-headers and nil values.
+func TestResponseHeadersOf(t *testing.T) {
+	t.Parallel()
+
+	if got := responseHeadersOf(nil); got != nil {
+		t.Fatalf("responseHeadersOf(nil) = %v, want nil", got)
+	}
+	if got := responseHeadersOf(network.Headers{}); got != nil {
+		t.Fatalf("responseHeadersOf(empty) = %v, want nil", got)
+	}
+	if got := responseHeadersOf(network.Headers{":status": "200", "": "ignored", "   ": "ignored", "x-nil": nil}); got != nil {
+		t.Fatalf("responseHeadersOf(skipped-only) = %v, want nil", got)
+	}
+
+	raw := network.Headers{
+		":status":      "403",
+		"x-datadome":   "protected",
+		"cf-mitigated": "challenge",
+		"RETRY-AFTER":  "120",
+		"set-cookie":   "a=1; Path=/\nb=2; HttpOnly",
+		"x-crlf":       "one\r\ntwo",
+		"x-slice":      []string{"s1", "s2\ns3"},
+		"x-any-slice":  []any{"a1", nil, 42, "a2\na3"},
+		"x-num":        200,
+		"x-dup":        "lower",
+		"X-Dup":        "upper",
+		"x-nil":        nil,
+	}
+	got := responseHeadersOf(raw)
+	if got == nil {
+		t.Fatal("responseHeadersOf() = nil, want non-nil http.Header")
+	}
+	if _, exists := got[":status"]; exists {
+		t.Fatal("HTTP/2 pseudo-header :status was not skipped")
+	}
+	if got.Get("X-DataDome") != "protected" {
+		t.Errorf("Get(X-DataDome) = %q, want protected", got.Get("X-DataDome"))
+	}
+	if got.Get("CF-Mitigated") != "challenge" {
+		t.Errorf("Get(CF-Mitigated) = %q, want challenge", got.Get("CF-Mitigated"))
+	}
+	if got.Get("Retry-After") != "120" {
+		t.Errorf("Get(Retry-After) = %q, want 120", got.Get("Retry-After"))
+	}
+	if want := []string{"a=1; Path=/", "b=2; HttpOnly"}; !slices.Equal(got.Values("Set-Cookie"), want) {
+		t.Errorf("Values(Set-Cookie) = %q, want %q", got.Values("Set-Cookie"), want)
+	}
+	if want := []string{"one", "two"}; !slices.Equal(got.Values("X-Crlf"), want) {
+		t.Errorf("Values(X-Crlf) = %q, want %q", got.Values("X-Crlf"), want)
+	}
+	if want := []string{"s1", "s2", "s3"}; !slices.Equal(got.Values("X-Slice"), want) {
+		t.Errorf("Values(X-Slice) = %q, want %q", got.Values("X-Slice"), want)
+	}
+	if want := []string{"a1", "42", "a2", "a3"}; !slices.Equal(got.Values("X-Any-Slice"), want) {
+		t.Errorf("Values(X-Any-Slice) = %q, want %q", got.Values("X-Any-Slice"), want)
+	}
+	if got.Get("X-Num") != "200" {
+		t.Errorf("Get(X-Num) = %q, want 200", got.Get("X-Num"))
+	}
+	// Deterministic key ordering puts "X-Dup" (ASCII 'X' < 'x') before "x-dup".
+	if want := []string{"upper", "lower"}; !slices.Equal(got.Values("X-Dup"), want) {
+		t.Errorf("Values(X-Dup) = %q, want %q", got.Values("X-Dup"), want)
+	}
+	if _, exists := got[http.CanonicalHeaderKey("x-nil")]; exists {
+		t.Fatal("nil header value should not be added")
+	}
+}
+
+// TestTabStateCommittedDocumentHeadersAreCloned checks that committedDocument exposes the committed main-frame
+// document's response headers and returns a copy so caller mutations do not race with or alter tabState.
+func TestTabStateCommittedDocumentHeadersAreCloned(t *testing.T) {
+	t.Parallel()
+
+	var answers []fetch.ContinueWithAuthParams
+	st := newTabState(t, "http://site.example/", nil, &answers)
+	st.setMainFrame("main")
+	deliver := st.handle(context.Background())
+
+	deliver(&network.EventResponseReceived{
+		Type:     network.ResourceTypeDocument,
+		LoaderID: "loader-1",
+		Response: &network.Response{
+			URL:    "http://site.example/",
+			Status: http.StatusTooManyRequests,
+			Headers: network.Headers{
+				"content-type": "text/html; charset=utf-8",
+				"retry-after":  "30",
+				"x-datadome":   "protected",
+			},
+		},
+	})
+	deliver(&page.EventFrameNavigated{Frame: &cdp.Frame{ID: "main", LoaderID: "loader-1", URL: "http://site.example/"}})
+
+	doc, ok := st.committedDocument()
+	if !ok {
+		t.Fatal("committedDocument() = false, want true")
+	}
+	if doc.headers.Get("Retry-After") != "30" || doc.headers.Get("X-DataDome") != "protected" {
+		t.Fatalf("committed headers = %v, want Retry-After=30 and X-DataDome=protected", doc.headers)
+	}
+
+	// Mutating the returned copy must not affect stored state.
+	doc.headers.Set("Retry-After", "999")
+	doc2, ok := st.committedDocument()
+	if !ok || doc2.headers.Get("Retry-After") != "30" {
+		t.Fatalf("subsequent committedDocument() Retry-After = %q, want 30", doc2.headers.Get("Retry-After"))
+	}
+}
+
+// memCaptureSource is an in-memory captureSource for offline tests of readCapturedPage.
+type memCaptureSource struct {
+	*memDocument
+	metaVal captureMeta
+	metaErr error
+	sliced  bool
+}
+
+func (m *memCaptureSource) meta(context.Context) (captureMeta, error) {
+	if m.metaErr != nil {
+		return captureMeta{}, m.metaErr
+	}
+	return m.metaVal, nil
+}
+
+func (m *memCaptureSource) slice(ctx context.Context, start, count int) (string, error) {
+	m.sliced = true
+	return m.memDocument.slice(ctx, start, count)
+}
+
+// TestReadCapturedPageAndPayloadParsing checks atomic capture JSON metadata decoding and readCapturedPage behavior
+// across normal HTML, empty-body head-only documents, non-HTML XML/SVG documents, still-loading documents, and errors.
+func TestReadCapturedPageAndPayloadParsing(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		rawMetaJSON string
+		body        string
+		wantURL     string
+		wantTitle   string
+		wantHasBody bool
+		wantLoading bool
+		wantHTML    string
+		wantSliced  bool
+	}{
+		{
+			name:        "complete HTML document",
+			rawMetaJSON: `{"url":"https://site.example/a","title":"Page A","hasBody":true,"loading":false,"length":36}`,
+			body:        `<!DOCTYPE html><html><body>hi</body></html>`,
+			wantURL:     "https://site.example/a",
+			wantTitle:   "Page A",
+			wantHasBody: true,
+			wantLoading: false,
+			wantHTML:    `<!DOCTYPE html><html><body>hi</body></html>`,
+			wantSliced:  true,
+		},
+		{
+			name:        "empty body head-only document skips slice",
+			rawMetaJSON: `{"url":"https://site.example/stuck","title":"Stuck","hasBody":false,"loading":true,"length":0}`,
+			body:        "",
+			wantURL:     "https://site.example/stuck",
+			wantTitle:   "Stuck",
+			wantHasBody: false,
+			wantLoading: true,
+			wantHTML:    "",
+			wantSliced:  false,
+		},
+		{
+			name:        "XML/SVG document without HTML body",
+			rawMetaJSON: `{"url":"https://site.example/icon.svg","title":"","hasBody":true,"loading":false,"length":58}`,
+			body:        `<svg xmlns="http://www.w3.org/2000/svg"><text>hi</text></svg>`,
+			wantURL:     "https://site.example/icon.svg",
+			wantTitle:   "",
+			wantHasBody: true,
+			wantLoading: false,
+			wantHTML:    `<svg xmlns="http://www.w3.org/2000/svg"><text>hi</text></svg>`,
+			wantSliced:  true,
+		},
+		{
+			name:        "still-loading HTML document with partial body",
+			rawMetaJSON: `{"url":"https://site.example/slow","title":"Slow","hasBody":true,"loading":true,"length":41}`,
+			body:        `<!DOCTYPE html><html><body>partial</body></html>`,
+			wantURL:     "https://site.example/slow",
+			wantTitle:   "Slow",
+			wantHasBody: true,
+			wantLoading: true,
+			wantHTML:    `<!DOCTYPE html><html><body>partial</body></html>`,
+			wantSliced:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var meta captureMeta
+			if err := json.Unmarshal([]byte(tt.rawMetaJSON), &meta); err != nil {
+				t.Fatalf("json.Unmarshal(%q) error = %v", tt.rawMetaJSON, err)
+			}
+			src := &memCaptureSource{memDocument: newMemDocument(tt.body), metaVal: meta}
+			snap, err := readCapturedPage(context.Background(), src, 1<<20, 64)
+			if err != nil {
+				t.Fatalf("readCapturedPage() error = %v", err)
+			}
+			if snap.URL != tt.wantURL || snap.Title != tt.wantTitle || snap.HasBody != tt.wantHasBody || snap.Loading != tt.wantLoading || snap.HTML != tt.wantHTML {
+				t.Fatalf("snap = %+v, want URL=%q Title=%q HasBody=%t Loading=%t HTML=%q", snap, tt.wantURL, tt.wantTitle, tt.wantHasBody, tt.wantLoading, tt.wantHTML)
+			}
+			if src.sliced != tt.wantSliced {
+				t.Fatalf("sliced = %t, want %t", src.sliced, tt.wantSliced)
+			}
+			if src.released != 1 {
+				t.Fatalf("released = %d, want 1", src.released)
+			}
+		})
+	}
+
+	t.Run("meta error releases object once", func(t *testing.T) {
+		t.Parallel()
+
+		src := &memCaptureSource{memDocument: newMemDocument("unused"), metaErr: errors.New("Execution context was destroyed")}
+		if _, err := readCapturedPage(context.Background(), src, 1<<20, 64); err == nil {
+			t.Fatal("readCapturedPage() error = nil, want failure")
+		}
+		if src.released != 1 {
+			t.Fatalf("released = %d, want 1", src.released)
+		}
+	})
+}
+
+// TestRenderResultFromSnapshotAndWarningPreservation checks B3 and atomic result construction: empty body maps to
+// UPSTREAM_TIMEOUT, headers are populated and cloned, XML/SVG succeeds, and full-page screenshot warnings append to
+// stillLoadingWarning rather than overwriting it.
+func TestRenderResultFromSnapshotAndWarningPreservation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty body returns UPSTREAM_TIMEOUT", func(t *testing.T) {
+		t.Parallel()
+		_, err := renderResultFromSnapshot(capturedPage{URL: "https://site.example/", HasBody: false, Loading: true}, docResponse{}, false)
+		if code, _ := rcerr.CodeOf(err); code != rcerr.CodeUpstreamTimeout {
+			t.Fatalf("error = %v, want UPSTREAM_TIMEOUT", err)
+		}
+	})
+
+	t.Run("XML/SVG snapshot succeeds with headers", func(t *testing.T) {
+		t.Parallel()
+		hdrs := http.Header{"Content-Type": {"image/svg+xml"}, "X-Trace": {"abc"}}
+		doc := docResponse{status: http.StatusOK, contentType: "image/svg+xml", headers: hdrs}
+		snap := capturedPage{
+			URL:     "https://site.example/icon.svg",
+			HasBody: true,
+			HTML:    `<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>`,
+		}
+		res, err := renderResultFromSnapshot(snap, doc, true)
+		if err != nil {
+			t.Fatalf("renderResultFromSnapshot() error = %v", err)
+		}
+		if res.StatusCode != 200 || res.ContentType != "image/svg+xml" || res.Headers.Get("X-Trace") != "abc" || res.HTML != snap.HTML {
+			t.Fatalf("result = %+v", res)
+		}
+		if len(res.Warnings) != 0 {
+			t.Fatalf("Warnings = %q, want none", res.Warnings)
+		}
+	})
+
+	t.Run("full-page screenshot warnings preserve stillLoadingWarning", func(t *testing.T) {
+		t.Parallel()
+		snap := capturedPage{
+			URL:     "https://site.example/slow",
+			Title:   "Slow",
+			HasBody: true,
+			Loading: true,
+			HTML:    "<!DOCTYPE html><html><body>partial</body></html>",
+		}
+		res, err := renderResultFromSnapshot(snap, docResponse{status: 200, contentType: "text/html"}, true)
+		if err != nil {
+			t.Fatalf("renderResultFromSnapshot() error = %v", err)
+		}
+		err = attachScreenshot(
+			context.Background(),
+			res,
+			RenderRequest{Screenshot: true, ScreenshotFullPage: true},
+			func(context.Context, float64) ([]byte, []string, error) {
+				return []byte("png-bytes"), []string{"screenshot clipped to 800x16384 CSS px"}, nil
+			},
+			func(context.Context) ([]byte, error) {
+				t.Fatal("viewport screenshot should not be called for full-page request")
+				return nil, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("attachScreenshot() error = %v", err)
+		}
+		wantWarnings := []string{stillLoadingWarning, "screenshot clipped to 800x16384 CSS px"}
+		if !slices.Equal(res.Warnings, wantWarnings) {
+			t.Fatalf("Warnings = %q, want %q", res.Warnings, wantWarnings)
+		}
+		if string(res.Screenshot) != "png-bytes" {
+			t.Fatalf("Screenshot = %q, want png-bytes", res.Screenshot)
+		}
+	})
+
+	t.Run("full-page screenshot with no warnings still preserves stillLoadingWarning", func(t *testing.T) {
+		t.Parallel()
+		snap := capturedPage{URL: "https://site.example/slow", HasBody: true, Loading: true, HTML: "<html><body>x</body></html>"}
+		res, err := renderResultFromSnapshot(snap, docResponse{}, false)
+		if err != nil {
+			t.Fatalf("renderResultFromSnapshot() error = %v", err)
+		}
+		err = attachScreenshot(
+			context.Background(),
+			res,
+			RenderRequest{Screenshot: true, ScreenshotFullPage: true},
+			func(context.Context, float64) ([]byte, []string, error) {
+				return []byte("png"), nil, nil
+			},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("attachScreenshot() error = %v", err)
+		}
+		if want := []string{stillLoadingWarning}; !slices.Equal(res.Warnings, want) {
+			t.Fatalf("Warnings = %q, want %q", res.Warnings, want)
+		}
+	})
+}
+
+// TestCaptureWithRetry checks single retry on execution-context-destroyed / navigation-in-progress errors and post-settle
+// commit races, and verifies retries are strictly bounded to one and skipped when tabCtx is done.
+func TestCaptureWithRetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retries once on execution context destroyed error", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+
+		settleCalls := 0
+		captureCalls := 0
+		snap, step, err := captureWithRetry(
+			context.Background(),
+			st,
+			func(context.Context) error {
+				settleCalls++
+				return nil
+			},
+			func(context.Context) (capturedPage, error) {
+				captureCalls++
+				if captureCalls == 1 {
+					return capturedPage{}, errors.New("Execution context was destroyed")
+				}
+				return capturedPage{URL: "http://site.example/final", Title: "Final", HasBody: true, HTML: "<html><body>ok</body></html>"}, nil
+			},
+		)
+		if err != nil || step != "" {
+			t.Fatalf("captureWithRetry() = %+v, step=%q, err=%v; want success", snap, step, err)
+		}
+		if settleCalls != 1 || captureCalls != 2 {
+			t.Fatalf("settleCalls=%d, captureCalls=%d; want 1, 2", settleCalls, captureCalls)
+		}
+		if snap.URL != "http://site.example/final" || snap.Title != "Final" {
+			t.Fatalf("snap = %+v, want final page", snap)
+		}
+	})
+
+	t.Run("fails after one retry if second capture also errors", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+
+		settleCalls := 0
+		captureCalls := 0
+		_, step, err := captureWithRetry(
+			context.Background(),
+			st,
+			func(context.Context) error { settleCalls++; return nil },
+			func(context.Context) (capturedPage, error) {
+				captureCalls++
+				return capturedPage{}, errors.New("Cannot find context with specified id")
+			},
+		)
+		if err == nil || step != "capture HTML" {
+			t.Fatalf("step=%q, err=%v; want capture HTML error", step, err)
+		}
+		if settleCalls != 1 || captureCalls != 2 {
+			t.Fatalf("settleCalls=%d, captureCalls=%d; want 1, 2", settleCalls, captureCalls)
+		}
+	})
+
+	t.Run("does not retry when tabCtx is done", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		settleCalls := 0
+		_, step, err := captureWithRetry(
+			ctx,
+			st,
+			func(context.Context) error { settleCalls++; return nil },
+			func(context.Context) (capturedPage, error) {
+				return capturedPage{}, errors.New("Execution context was destroyed")
+			},
+		)
+		if err == nil || step != "capture HTML" {
+			t.Fatalf("step=%q, err=%v; want capture HTML error", step, err)
+		}
+		if settleCalls != 0 {
+			t.Fatalf("settleCalls = %d, want 0 when tabCtx is done", settleCalls)
+		}
+	})
+
+	t.Run("does not retry on non-navigation error", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+
+		settleCalls := 0
+		_, step, err := captureWithRetry(
+			context.Background(),
+			st,
+			func(context.Context) error { settleCalls++; return nil },
+			func(context.Context) (capturedPage, error) {
+				return capturedPage{}, errors.New("capture script returned no object")
+			},
+		)
+		if err == nil || step != "capture HTML" {
+			t.Fatalf("step=%q, err=%v; want capture HTML error", step, err)
+		}
+		if settleCalls != 0 {
+			t.Fatalf("settleCalls = %d, want 0 for non-navigation error", settleCalls)
+		}
+	})
+
+	t.Run("retries once if a new commit landed with no body between settle and capture", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+		st.setMainFrame("main")
+
+		settleCalls := 0
+		captureCalls := 0
+		snap, _, err := captureWithRetry(
+			context.Background(),
+			st,
+			func(context.Context) error { settleCalls++; return nil },
+			func(context.Context) (capturedPage, error) {
+				captureCalls++
+				if captureCalls == 1 {
+					st.recordCommit(&cdp.Frame{ID: "main", LoaderID: "loader-new", URL: "http://site.example/new"})
+					return capturedPage{URL: "http://site.example/new", HasBody: false, Loading: true}, nil
+				}
+				return capturedPage{URL: "http://site.example/new", HasBody: true, HTML: "<html><body>loaded</body></html>"}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("captureWithRetry() error = %v", err)
+		}
+		if settleCalls != 1 || captureCalls != 2 || !snap.HasBody {
+			t.Fatalf("settleCalls=%d captureCalls=%d snap=%+v; want single retry succeeding", settleCalls, captureCalls, snap)
+		}
+	})
+
+	t.Run("does not retry on body-less page when no new commit occurred", func(t *testing.T) {
+		t.Parallel()
+		var answers []fetch.ContinueWithAuthParams
+		st := newTabState(t, "http://site.example/", nil, &answers)
+
+		settleCalls := 0
+		snap, _, err := captureWithRetry(
+			context.Background(),
+			st,
+			func(context.Context) error { settleCalls++; return nil },
+			func(context.Context) (capturedPage, error) {
+				return capturedPage{URL: "http://site.example/stuck", HasBody: false, Loading: true}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("captureWithRetry() error = %v", err)
+		}
+		if settleCalls != 0 || snap.HasBody {
+			t.Fatalf("settleCalls=%d snap=%+v; want no retry on unchanged stuck page", settleCalls, snap)
+		}
+	})
+}
+
+func TestIsNavigationCaptureErr(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		err  error
+		want bool
+	}{
+		{err: nil, want: false},
+		{err: errors.New("Execution context was destroyed"), want: true},
+		{err: errors.New("cdp: Cannot find context with specified id (-32000)"), want: true},
+		{err: errors.New("Inspected target navigated or closed"), want: true},
+		{err: errors.New("Could not find object with given id"), want: true},
+		{err: errors.New("navigation is in progress"), want: true},
+		{err: errors.New("browser crashed"), want: false},
+		{err: context.DeadlineExceeded, want: false},
+	}
+	for _, tt := range tests {
+		if got := isNavigationCaptureErr(tt.err); got != tt.want {
+			t.Errorf("isNavigationCaptureErr(%v) = %t, want %t", tt.err, got, tt.want)
+		}
 	}
 }

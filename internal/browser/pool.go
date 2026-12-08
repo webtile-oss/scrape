@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"sync"
@@ -92,6 +93,8 @@ type RenderResult struct {
 	StatusCode int
 	// ContentType is the Content-Type of the main document.
 	ContentType string
+	// Headers holds the HTTP response headers of the committed main document.
+	Headers http.Header
 	// HTML is the serialized document, with open shadow roots flattened into the light DOM. It holds at most
 	// PoolConfig.MaxBodyBytes bytes of UTF-8, and it ends at a rune boundary.
 	HTML string
