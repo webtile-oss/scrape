@@ -62,10 +62,10 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 	}
 	defer resp.Release()
 
-	decision, challenged, vendor, limit := classifyTier1(resp, j)
+	decision, challenged, strongChallenged, vendor, limit := classifyTier1(resp, j)
 	contentType := resp.Header.Get("Content-Type")
 	pg := page{
-		finalURL:    resp.FinalURL,
+		finalURL:    escalate.StripChallengeQuery(resp.FinalURL),
 		statusCode:  resp.Status,
 		contentType: contentType,
 		docType:     contentType,
@@ -73,7 +73,8 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 		engine:      engineHTTP,
 	}
 
-	if limit.limited && !challenged {
+	rateLimitWins := limit.limited && (!challenged || (resp.Status == http.StatusTooManyRequests && !strongChallenged))
+	if rateLimitWins {
 		// A throttle page is not the content, and a browser render would only add a request the site refuses.
 		if j.req.Render != RenderHTTP {
 			return nil, limit.err(resp.Status)
@@ -103,23 +104,33 @@ type rateLimit struct {
 }
 
 // err returns the RATE_LIMITED error for a throttle response with status. The message names the wait the site asked
-// for, if any.
+// for, if any, and the error carries RetryAfter so HTTP callers receive a Retry-After header.
 func (r rateLimit) err(status int) error {
-	return rcerr.New(rcerr.CodeRateLimited, "the site refused the request as too frequent (HTTP "+strconv.Itoa(status)+"); "+r.retryText())
+	return rcerr.New(rcerr.CodeRateLimited, "the site refused the request as too frequent (HTTP "+strconv.Itoa(status)+"); "+r.retryText()).
+		WithRetryAfter(r.retryAfter)
 }
 
-// retryText says when to retry: after the wait the site named, or later.
+// retryText says when to retry: after the wait the site named (rounded up to whole seconds, at least 1s), or later.
 func (r rateLimit) retryText() string {
 	if r.retryAfter > 0 {
-		return "retry after " + r.retryAfter.Round(time.Second).String()
+		return "retry after " + (time.Duration(retryAfterSeconds(r.retryAfter)) * time.Second).String()
 	}
 	return "retry later"
 }
 
-// classifyTier1 returns the escalation decision for a Tier 1 response, whether its body is a challenge page with the
-// vendor name, and whether it is a throttle response. The text the classifiers read is a copy made here, so it does
-// not outlive this call.
-func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, string, rateLimit) {
+// retryAfterSeconds rounds a positive duration up to whole seconds, returning at least 1.
+func retryAfterSeconds(wait time.Duration) int64 {
+	secs := int64(wait / time.Second)
+	if wait%time.Second != 0 {
+		secs++
+	}
+	return max(1, secs)
+}
+
+// classifyTier1 returns the escalation decision for a Tier 1 response, whether its body is a challenge page (and
+// whether it carries a strong challenge marker) with the vendor name, and whether it is a throttle response. The text
+// the classifiers read is a copy made here, so it does not outlive this call.
+func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, bool, string, rateLimit) {
 	contentType := resp.Header.Get("Content-Type")
 	body := htmlBody(resp.Body, contentType)
 	decision := escalate.Classify(escalate.Input{
@@ -130,13 +141,14 @@ func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, stri
 		Body:        body,
 	})
 	challenged, vendor := escalate.DetectChallenge(resp.Status, resp.Header, body)
+	strongChallenged, _ := escalate.DetectStrongChallenge(resp.Status, resp.Header, body)
 	text := body
 	if text == "" && isPlainText(contentType) && len(resp.Body) <= rateLimitTextBytes {
 		text = string(resp.Body)
 	}
 	var limit rateLimit
 	limit.limited, limit.retryAfter = escalate.DetectRateLimit(resp.Status, resp.Header, contentType, text, time.Now())
-	return decision, challenged, vendor, limit
+	return decision, challenged, strongChallenged, vendor, limit
 }
 
 // rateLimitTextBytes is the largest plain-text body that is copied for the throttle check; escalate.DetectRateLimit
@@ -145,8 +157,7 @@ const rateLimitTextBytes = 64 << 10
 
 // isPlainText reports whether contentType is a text/* type other than HTML.
 func isPlainText(contentType string) bool {
-	media, _, _ := strings.Cut(contentType, ";")
-	media = strings.ToLower(strings.TrimSpace(media))
+	media := escalate.LeadingMediaType(contentType)
 	return strings.HasPrefix(media, "text/") && media != "text/html"
 }
 
@@ -236,13 +247,18 @@ func renderRequest(ctx context.Context, j job) RenderRequest {
 }
 
 // renderedPage turns a browser render into a page. A challenge page that survives the browser is CHALLENGE_BLOCKED,
-// and a throttle page from the browser is RATE_LIMITED.
+// and a throttle page from the browser is RATE_LIMITED. At HTTP 429, RATE_LIMITED takes precedence over weak vendor
+// markers unless a strong challenge marker is present.
 func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
-	if blocked, vendor := escalate.DetectChallenge(rr.StatusCode, nil, rr.HTML); blocked {
-		return page{}, rcerr.New(rcerr.CodeChallengeBlocked, fmt.Sprintf("challenge page still present after browser rendering (%s)", vendor))
+	challenged, vendor := escalate.DetectChallenge(rr.StatusCode, rr.Headers, rr.HTML)
+	strongChallenged, _ := escalate.DetectStrongChallenge(rr.StatusCode, rr.Headers, rr.HTML)
+	docType := renderedDocType(rr)
+	limited, wait := escalate.DetectRateLimit(rr.StatusCode, rr.Headers, docType, rr.HTML, time.Now())
+	if limited && (!challenged || (rr.StatusCode == http.StatusTooManyRequests && !strongChallenged)) {
+		return page{}, rateLimit{limited: true, retryAfter: wait}.err(rr.StatusCode)
 	}
-	if limited, _ := escalate.DetectRateLimit(rr.StatusCode, nil, renderedContentType, rr.HTML, time.Now()); limited {
-		return page{}, rateLimit{limited: true}.err(rr.StatusCode)
+	if challenged {
+		return page{}, rcerr.New(rcerr.CodeChallengeBlocked, fmt.Sprintf("challenge page still present after browser rendering (%s)", vendor))
 	}
 	finalURL := j.target
 	if rr.FinalURL != "" {
@@ -261,7 +277,7 @@ func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
 		finalURL:        finalURL,
 		statusCode:      rr.StatusCode,
 		contentType:     rr.ContentType,
-		docType:         renderedContentType,
+		docType:         docType,
 		body:            []byte(rr.HTML),
 		engine:          engineBrowser,
 		escalated:       true,
@@ -270,6 +286,21 @@ func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
 		warning:         joinWarnings(warnings...),
 		truncated:       rr.Truncated,
 	}, nil
+}
+
+// renderedDocType returns the Content-Type handed to the extractor for a browser render. HTML captures always carry
+// renderedContentType; non-HTML XML/RSS/Atom/SVG documents serialized directly by XMLSerializer (without a leading HTML
+// doctype) keep their upstream media type.
+func renderedDocType(rr *RenderResult) string {
+	if strings.HasPrefix(rr.HTML, "<!DOCTYPE html>") {
+		return renderedContentType
+	}
+	media := escalate.LeadingMediaType(rr.ContentType)
+	if media == "application/xml" || media == "text/xml" ||
+		(strings.HasSuffix(media, "+xml") && media != "application/xhtml+xml") {
+		return rr.ContentType
+	}
+	return renderedContentType
 }
 
 // markRateLimited flags pg as a throttle response that a forced http request returns as fetched.
@@ -327,20 +358,17 @@ func (p *Pipeline) finish(ctx context.Context, j job, pg page, slot *scheduler.S
 	return res, nil
 }
 
-// thinContentChars is the Markdown length below which an HTML page is flagged as thin.
+// thinContentChars is the visible prose rune count below which an HTML page is flagged as thin.
 const thinContentChars = 200
 
-// isThinPage reports whether the extracted page is an HTML document with less than thinContentChars of Markdown that
-// is not already marked as a challenge or rate-limited page. A page narrowed by includeTags or excludeTags is never
-// thin: the caller asked for a part of it.
+// isThinPage reports whether the extracted page is an HTML document with fewer than thinContentChars visible prose
+// runes that is not already marked as a challenge or rate-limited page. A page narrowed by includeTags or excludeTags
+// is never thin: the caller asked for a part of it.
 func isThinPage(j job, pg page, ex *extract.Result) bool {
 	if pg.blocked || len(j.req.IncludeTags) > 0 || len(j.req.ExcludeTags) > 0 {
 		return false
 	}
-	media, _, _ := strings.Cut(pg.docType, ";")
-	media = strings.ToLower(strings.TrimSpace(media))
-	isHTML := media == "" || media == "text/html" || media == "application/xhtml+xml"
-	return isHTML && ex.Metadata.OriginalChars < thinContentChars
+	return ex.Metadata.IsHTML && ex.Metadata.VisibleTextRunes < thinContentChars
 }
 
 // admitExtract waits for the extraction budget of a body of n bytes and returns the release that gives it back. The
@@ -367,8 +395,7 @@ func remaining(ctx context.Context) time.Duration {
 // htmlBody returns body as text when its media type is HTML or missing, and "" otherwise. Missing types are HTML
 // to escalate.Classify, so their bodies are classified too.
 func htmlBody(body []byte, contentType string) string {
-	media, _, _ := strings.Cut(contentType, ";")
-	switch strings.ToLower(strings.TrimSpace(media)) {
+	switch escalate.LeadingMediaType(contentType) {
 	case "", "text/html", "application/xhtml+xml":
 		return string(body)
 	}
@@ -398,6 +425,7 @@ func metadata(target *url.URL, pg page, ex *extract.Result, formats map[string]b
 		SourceURL:           target.String(),
 		URL:                 pg.finalURL.String(),
 		StatusCode:          pg.statusCode,
+		HTTPError:           pg.statusCode >= http.StatusBadRequest,
 		ContentType:         pg.contentType,
 		Engine:              pg.engine,
 		Escalated:           pg.escalated,

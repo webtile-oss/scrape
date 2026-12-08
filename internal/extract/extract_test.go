@@ -79,6 +79,7 @@ func TestExtractMediaTypeRouting(t *testing.T) {
 	}{
 		{name: "duplicate parameter falls back to the media type", contentType: "text/plain; charset=utf-8; charset=latin1", body: "hello", markdown: "hello"},
 		{name: "invalid parameter falls back to the media type", contentType: "text/plain; charset", body: "hello", markdown: "hello"},
+		{name: "space-separated parameter falls back to the media type", contentType: "text/html charset=utf-8", body: "<p>hello</p>", markdown: "hello"},
 		{name: "ld+json is JSON", contentType: "application/ld+json", body: `{"a":1}`, markdown: "```json"},
 		{name: "problem+json is JSON", contentType: "application/problem+json", body: `{"a":1}`, markdown: "```json"},
 		{name: "svg is XML", contentType: "image/svg+xml", body: "<svg/>", markdown: "```xml"},

@@ -251,6 +251,51 @@ func executeScrape(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	return runSingle(ctx, application, logger, rawURL, opts, *asJSON, stdout, stderr)
 }
 
+// scrapeJSONEnvelope is the ordered JSON output of "webtile-scrape scrape --json": success and metadata serialize
+// first so callers see statusCode, httpError, thinContent, blocked, and warning before large content fields.
+type scrapeJSONEnvelope struct {
+	Success    bool              `json:"success"`
+	Metadata   pipeline.Metadata `json:"metadata"`
+	Markdown   *string           `json:"markdown,omitempty"`
+	HTML       *string           `json:"html,omitempty"`
+	RawHTML    *string           `json:"rawHtml,omitempty"`
+	Links      *[]string         `json:"links,omitempty"`
+	Images     *[]string         `json:"images,omitempty"`
+	Screenshot *string           `json:"screenshot,omitempty"`
+}
+
+// singleJSONEnvelope builds the ordered JSON envelope for one format of res.
+func singleJSONEnvelope(format string, res *pipeline.Result) scrapeJSONEnvelope {
+	env := scrapeJSONEnvelope{Success: true, Metadata: res.Metadata}
+	switch format {
+	case pipeline.FormatHTML:
+		v := res.HTML
+		env.HTML = &v
+	case pipeline.FormatRawHTML:
+		v := res.RawHTML
+		env.RawHTML = &v
+	case pipeline.FormatLinks:
+		v := res.Links
+		if v == nil {
+			v = []string{}
+		}
+		env.Links = &v
+	case pipeline.FormatImages:
+		v := res.Images
+		if v == nil {
+			v = []string{}
+		}
+		env.Images = &v
+	case pipeline.FormatScreenshot:
+		v := res.Screenshot
+		env.Screenshot = &v
+	default:
+		v := res.Markdown
+		env.Markdown = &v
+	}
+	return env
+}
+
 // runSingle scrapes rawURL and prints the requested field, or one JSON object with --json. A canceled ctx prints
 // nothing on stdout and returns exitInterrupted.
 func runSingle(ctx context.Context, application *app.App, logger *slog.Logger, rawURL string, opts scrapeOptions, asJSON bool, stdout, stderr io.Writer) int {
@@ -265,11 +310,7 @@ func runSingle(ctx context.Context, application *app.App, logger *slog.Logger, r
 	logger.Debug("scrape finished", "statusCode", res.Metadata.StatusCode, "engine", res.Metadata.Engine, "elapsedMs", res.Metadata.ElapsedMs)
 
 	if asJSON {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{
-			"success":   true,
-			opts.format: fieldValue(opts.format, res),
-			"metadata":  res.Metadata,
-		})
+		_ = json.NewEncoder(stdout).Encode(singleJSONEnvelope(opts.format, res))
 		return exitOK
 	}
 	if opts.format == pipeline.FormatScreenshot {
@@ -283,6 +324,8 @@ func runSingle(ctx context.Context, application *app.App, logger *slog.Logger, r
 	}
 	if res.Metadata.Warning != "" {
 		_, _ = fmt.Fprintf(stderr, "warning: %s\n", res.Metadata.Warning)
+	} else if res.Metadata.ThinContent {
+		_, _ = fmt.Fprintf(stderr, "warning: thin content (%d characters); the result may be an error page, login wall, or interstitial\n", res.Metadata.OriginalChars)
 	}
 	return exitOK
 }

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webtile-oss/scrape/internal/rcerr"
 )
@@ -921,6 +922,310 @@ func TestScrapeThinContent(t *testing.T) {
 			}
 			if res.Metadata.ThinContent != tt.wantThin {
 				t.Fatalf("ThinContent = %t, want %t (originalChars %d)", res.Metadata.ThinContent, tt.wantThin, res.Metadata.OriginalChars)
+			}
+		})
+	}
+}
+
+// TestScrapeThinAndHTTPError checks sniffed non-HTML bodies, URL-heavy thin 404 stubs, malformed HTML Content-Type
+// headers, and Metadata.HTTPError across 2xx and 4xx/5xx responses.
+func TestScrapeThinAndHTTPError(t *testing.T) {
+	t.Parallel()
+
+	long := `<html><head><title>Not Found</title></head><body><p>` + strings.Repeat("A full explanation of what moved. ", 12) + `</p></body></html>`
+	urlHeavy404 := `<html><head><title>Page Not Found</title></head><body>` +
+		`<a href="https://example.test/home"><img src="https://images-na.ssl-images-amazon.com/images/G/01/error/title._TTD_.png" alt="Sorry! We couldn't find that page"></a>` +
+		`<a href="https://example.test/dogs"><img src="https://images-na.ssl-images-amazon.com/images/G/01/error/12._TTD_.jpg" alt="Meet the dogs"></a>` +
+		`</body></html>`
+	tests := []struct {
+		name          string
+		status        int
+		contentType   string
+		body          string
+		wantThin      bool
+		wantHTTPError bool
+	}{
+		{
+			name:        "sniffed plain text without content-type header is not thin",
+			status:      http.StatusOK,
+			contentType: "",
+			body:        "pong",
+		},
+		{
+			name:        "sniffed json without content-type header is not thin",
+			status:      http.StatusOK,
+			contentType: "",
+			body:        `{"ok":true}`,
+		},
+		{
+			name:          "url-heavy 404 html stub is thin and httpError",
+			status:        http.StatusNotFound,
+			contentType:   "text/html; charset=utf-8",
+			body:          urlHeavy404,
+			wantThin:      true,
+			wantHTTPError: true,
+		},
+		{
+			name:          "long 404 html page is httpError but not thin",
+			status:        http.StatusNotFound,
+			contentType:   "text/html; charset=utf-8",
+			body:          long,
+			wantThin:      false,
+			wantHTTPError: true,
+		},
+		{
+			name:        "malformed html content-type without semicolon still checks thin",
+			status:      http.StatusOK,
+			contentType: "text/html charset=utf-8",
+			body:        `<html><body><p>Short stub</p></body></html>`,
+			wantThin:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.contentType == "" {
+					// Bypass net/http's automatic Content-Type sniffing so the response omits the header.
+					w.Header()["Content-Type"] = nil
+				} else {
+					w.Header().Set("Content-Type", tt.contentType)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+			p := newRoutingPipeline(t, srv, Options{})
+
+			res, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/check"})
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			if res.Metadata.ThinContent != tt.wantThin {
+				t.Fatalf("ThinContent = %t, want %t (originalChars %d, md %q)", res.Metadata.ThinContent, tt.wantThin, res.Metadata.OriginalChars, res.Markdown)
+			}
+			if res.Metadata.HTTPError != tt.wantHTTPError {
+				t.Fatalf("HTTPError = %t, want %t (status %d)", res.Metadata.HTTPError, tt.wantHTTPError, res.Metadata.StatusCode)
+			}
+		})
+	}
+}
+
+// TestScrapeTier1PrecedenceAndRetryAfter checks that HTTP 429 takes precedence over weak vendor markers without
+// launching the browser, carries RetryAfter on rcerr.Error (ceiling sub-second waits to 1s), strips Reddit challenge
+// queries on Tier 1, and handles malformed HTML Content-Type headers.
+func TestScrapeTier1PrecedenceAndRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("429 with weak cloudflare marker returns RATE_LIMITED without browser", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Retry-After", "20")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`<html><head><title>Rate limit</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body><p>Too many requests</p></body></html>`))
+		}))
+		t.Cleanup(srv.Close)
+		r := &fakeRenderer{}
+		p := newRoutingPipeline(t, srv, Options{Renderer: r})
+
+		_, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/limited"})
+		requireCode(t, err, rcerr.CodeRateLimited)
+		if r.calls.Load() != 0 {
+			t.Fatalf("renderer calls = %d, want 0", r.calls.Load())
+		}
+		if wait, ok := rcerr.RetryAfterOf(err); !ok || wait != 20*time.Second {
+			t.Fatalf("RetryAfterOf = (%v, %t), want (20s, true)", wait, ok)
+		}
+		if !strings.Contains(err.Error(), "retry after 20s") {
+			t.Fatalf("error = %q, want retry after 20s", err.Error())
+		}
+		if snap := p.Counters().Snapshot(p.Gauges()); snap.TotalBlocked != 1 {
+			t.Fatalf("TotalBlocked = %d, want 1", snap.TotalBlocked)
+		}
+	})
+
+	t.Run("429 with strong cloudflare challenge still escalates", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Cf-Mitigated", "challenge")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`<html><head><title>Just a moment...</title></head><body>checking</body></html>`))
+		}))
+		t.Cleanup(srv.Close)
+		r := &fakeRenderer{render: func(_ context.Context, req RenderRequest) (*RenderResult, error) {
+			return &RenderResult{FinalURL: req.URL, StatusCode: http.StatusOK, ContentType: "text/html", HTML: `<html><body><p>` + strings.Repeat("real page ", 30) + `</p></body></html>`}, nil
+		}}
+		p := newRoutingPipeline(t, srv, Options{Renderer: r})
+
+		res, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/challenge"})
+		if err != nil {
+			t.Fatalf("Scrape() error = %v", err)
+		}
+		if r.calls.Load() != 1 || res.Metadata.Engine != engineBrowser {
+			t.Fatalf("calls=%d engine=%q, want 1/browser", r.calls.Load(), res.Metadata.Engine)
+		}
+	})
+
+	t.Run("sub-second retryAfter rounds up to 1s", func(t *testing.T) {
+		t.Parallel()
+		rl := rateLimit{limited: true, retryAfter: 250 * time.Millisecond}
+		if got := rl.retryText(); got != "retry after 1s" {
+			t.Fatalf("retryText = %q, want %q", got, "retry after 1s")
+		}
+		err := rl.err(http.StatusTooManyRequests)
+		if wait, ok := rcerr.RetryAfterOf(err); !ok || wait != 250*time.Millisecond {
+			t.Fatalf("RetryAfterOf = (%v, %t), want (250ms, true)", wait, ok)
+		}
+	})
+
+	t.Run("tier 1 strips reddit challenge query from metadata url", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><p>` + strings.Repeat("Reddit post text. ", 20) + `</p></body></html>`))
+		}))
+		t.Cleanup(srv.Close)
+		p := newRoutingPipeline(t, srv, Options{})
+
+		res, err := p.Scrape(context.Background(), Request{
+			URL: "http://www.reddit.com/r/golang/?sort=top&solution=abc&js_challenge=1&jsc_token=xyz&jsc_orig_r=%2Fr%2Fgolang%2F",
+		})
+		if err != nil {
+			t.Fatalf("Scrape() error = %v", err)
+		}
+		if want := "http://www.reddit.com/r/golang/?sort=top"; res.Metadata.URL != want {
+			t.Fatalf("Metadata.URL = %q, want %q", res.Metadata.URL, want)
+		}
+	})
+
+	t.Run("malformed html content-type without semicolon detects 503 throttle", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(throttlePage))
+		}))
+		t.Cleanup(srv.Close)
+		p := newRoutingPipeline(t, srv, Options{})
+
+		_, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/malformed"})
+		requireCode(t, err, rcerr.CodeRateLimited)
+	})
+}
+
+// TestScrapeTier2HeadersAndNonHTML checks that browser response headers feed Tier 2 challenge and Retry-After
+// detection, that 429 takes precedence over weak vendor markers in Tier 2, and that non-HTML XML documents rendered by
+// the browser keep their XML content type.
+func TestScrapeTier2HeadersAndNonHTML(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		renderResult   *RenderResult
+		wantCode       rcerr.Code
+		wantErrSubstr  string
+		wantRetryAfter time.Duration
+		wantThin       bool
+		wantMarkdown   string
+	}{
+		{
+			name: "datadome x-datadome header at 401 is CHALLENGE_BLOCKED",
+			renderResult: &RenderResult{
+				FinalURL:    "http://ok.test/page",
+				StatusCode:  http.StatusUnauthorized,
+				ContentType: "text/html",
+				Headers:     http.Header{"X-Datadome": {"protected"}},
+				HTML:        `<!DOCTYPE html><html><body><p>Denied</p></body></html>`,
+			},
+			wantCode:      rcerr.CodeChallengeBlocked,
+			wantErrSubstr: "(datadome)",
+		},
+		{
+			name: "cf-mitigated header at 200 is CHALLENGE_BLOCKED",
+			renderResult: &RenderResult{
+				FinalURL:    "http://ok.test/page",
+				StatusCode:  http.StatusOK,
+				ContentType: "text/html",
+				Headers:     http.Header{"Cf-Mitigated": {"challenge"}},
+				HTML:        `<!DOCTYPE html><html><head><title>Localized</title></head><body><p>Wait</p></body></html>`,
+			},
+			wantCode:      rcerr.CodeChallengeBlocked,
+			wantErrSubstr: "(cloudflare)",
+		},
+		{
+			name: "tier 2 429 with Retry-After and weak cloudflare marker returns RATE_LIMITED",
+			renderResult: &RenderResult{
+				FinalURL:    "http://ok.test/page",
+				StatusCode:  http.StatusTooManyRequests,
+				ContentType: "text/html",
+				Headers:     http.Header{"Retry-After": {"45"}},
+				HTML:        `<!DOCTYPE html><html><head><script src="/cdn-cgi/challenge-platform/x.js"></script></head><body><p>Too many requests</p></body></html>`,
+			},
+			wantCode:       rcerr.CodeRateLimited,
+			wantErrSubstr:  "retry after 45s",
+			wantRetryAfter: 45 * time.Second,
+		},
+		{
+			name: "tier 2 429 with strong cf-mitigated challenge returns CHALLENGE_BLOCKED",
+			renderResult: &RenderResult{
+				FinalURL:    "http://ok.test/page",
+				StatusCode:  http.StatusTooManyRequests,
+				ContentType: "text/html",
+				Headers:     http.Header{"Cf-Mitigated": {"challenge"}, "Retry-After": {"10"}},
+				HTML:        `<!DOCTYPE html><html><body><p>Challenge</p></body></html>`,
+			},
+			wantCode:      rcerr.CodeChallengeBlocked,
+			wantErrSubstr: "(cloudflare)",
+		},
+		{
+			name: "tier 2 non-html xml document preserves xml media type",
+			renderResult: &RenderResult{
+				FinalURL:    "http://ok.test/data.xml",
+				StatusCode:  http.StatusOK,
+				ContentType: "application/xml; charset=utf-8",
+				HTML:        `<items><item>hello</item></items>`,
+			},
+			wantThin:     false,
+			wantMarkdown: "```xml",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeHTML(w, http.StatusOK, spaShellPage)
+			}))
+			t.Cleanup(srv.Close)
+			r := &fakeRenderer{render: func(_ context.Context, _ RenderRequest) (*RenderResult, error) {
+				return tt.renderResult, nil
+			}}
+			p := newRoutingPipeline(t, srv, Options{Renderer: r})
+
+			res, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/page", Render: RenderBrowser})
+			if tt.wantCode != "" {
+				requireCode(t, err, tt.wantCode)
+				if tt.wantErrSubstr != "" && !strings.Contains(err.Error(), tt.wantErrSubstr) {
+					t.Fatalf("error = %q, want substring %q", err.Error(), tt.wantErrSubstr)
+				}
+				if tt.wantRetryAfter > 0 {
+					if wait, ok := rcerr.RetryAfterOf(err); !ok || wait != tt.wantRetryAfter {
+						t.Fatalf("RetryAfterOf = (%v, %t), want (%v, true)", wait, ok, tt.wantRetryAfter)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			if res.Metadata.ThinContent != tt.wantThin {
+				t.Fatalf("ThinContent = %t, want %t", res.Metadata.ThinContent, tt.wantThin)
+			}
+			if !strings.Contains(res.Markdown, tt.wantMarkdown) {
+				t.Fatalf("Markdown = %q, want substring %q", res.Markdown, tt.wantMarkdown)
 			}
 		})
 	}

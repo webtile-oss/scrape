@@ -166,8 +166,8 @@ func isHTMLMediaType(mediaType string) bool {
 
 // mediaTypeOf returns the lower-case media type of doc, sniffing the body when ContentType is empty.
 //
-// A malformed parameter list does not fail the request: the media type before the first ";" is used when it
-// is a valid type/subtype, as the fetcher does for charset detection.
+// A malformed parameter list does not fail the request: the leading token before the first ";", ",", space, or tab is
+// used when it is a valid type/subtype, matching escalate.LeadingMediaType.
 func mediaTypeOf(doc Document) (string, error) {
 	contentType := doc.ContentType
 	if contentType == "" {
@@ -177,8 +177,11 @@ func mediaTypeOf(doc Document) (string, error) {
 	if err == nil {
 		return mediaType, nil
 	}
-	base, _, _ := strings.Cut(contentType, ";")
-	base = strings.ToLower(strings.TrimSpace(base))
+	base := strings.TrimSpace(contentType)
+	if i := strings.IndexAny(base, ";, \t"); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.ToLower(base)
 	if _, _, baseErr := mime.ParseMediaType(base); baseErr != nil {
 		return "", rcerr.Wrap(rcerr.CodeUnsupportedFormat, "unsupported content type "+contentType, err)
 	}

@@ -249,9 +249,9 @@ func summarize(items []BatchItem) BatchSummary {
 	return s
 }
 
-// isBlocked reports whether an item was refused by a challenge, either as an error or as a successful page.
+// isBlocked reports whether an item was refused by a challenge or rate limit, either as an error or as a successful page.
 func isBlocked(item BatchItem) bool {
-	if item.ErrorCode == string(rcerr.CodeChallengeBlocked) {
+	if item.ErrorCode == string(rcerr.CodeChallengeBlocked) || item.ErrorCode == string(rcerr.CodeRateLimited) {
 		return true
 	}
 	return item.Success && item.Metadata != nil && item.Metadata.Blocked

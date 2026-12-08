@@ -91,12 +91,14 @@ type Request struct {
 
 // Metadata describes one scrape. Its JSON names are the public envelope fields.
 type Metadata struct {
-	Title               string  `json:"title"`
-	Description         string  `json:"description"`
-	Language            string  `json:"language"`
-	SourceURL           string  `json:"sourceURL"`
-	URL                 string  `json:"url"`
-	StatusCode          int     `json:"statusCode"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Language    string `json:"language"`
+	SourceURL   string `json:"sourceURL"`
+	URL         string `json:"url"`
+	StatusCode  int    `json:"statusCode"`
+	// HTTPError reports that the upstream response had an HTTP 4xx or 5xx error status.
+	HTTPError           bool    `json:"httpError"`
 	ContentType         string  `json:"contentType"`
 	Engine              string  `json:"engine"`
 	Escalated           bool    `json:"escalated"`
@@ -107,8 +109,9 @@ type Metadata struct {
 	MainContentRatio    float64 `json:"mainContentRatio"`
 	Truncated           bool    `json:"truncated"`
 	OriginalChars       int     `json:"originalChars"`
-	// ThinContent reports an HTML page whose Markdown is shorter than thinContentChars: an error page, a login or
-	// consent wall, or an interstitial look like this, so the caller must not take it for the page without checking.
+	// ThinContent reports an HTML page whose extracted visible prose is shorter than thinContentChars: an error page,
+	// a login or consent wall, or an interstitial look like this, so the caller must not take it for the page without
+	// checking.
 	ThinContent bool   `json:"thinContent"`
 	ElapsedMs   int64  `json:"elapsedMs"`
 	Warning     string `json:"warning"`
@@ -325,7 +328,7 @@ func panicFailure(r any) error {
 func (p *Pipeline) countOutcome(res *Result, err error) {
 	if err != nil {
 		p.counters.IncErrors()
-		if code, _ := rcerr.CodeOf(err); code == rcerr.CodeChallengeBlocked {
+		if code, _ := rcerr.CodeOf(err); code == rcerr.CodeChallengeBlocked || code == rcerr.CodeRateLimited {
 			p.counters.IncBlocked()
 		}
 		return

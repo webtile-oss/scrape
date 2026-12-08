@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -81,6 +82,8 @@ type RenderResult struct {
 	StatusCode int
 	// ContentType is the media type of the main navigation response.
 	ContentType string
+	// Headers holds the HTTP response headers of the committed main document.
+	Headers http.Header
 	// HTML is the serialized DOM after the page settled.
 	HTML string
 	// Title is the document title.

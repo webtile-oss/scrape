@@ -39,6 +39,7 @@ func (r *poolRenderer) Render(ctx context.Context, req pipeline.RenderRequest) (
 		FinalURL:    res.FinalURL,
 		StatusCode:  res.StatusCode,
 		ContentType: res.ContentType,
+		Headers:     res.Headers,
 		HTML:        res.HTML,
 		Title:       res.Title,
 		Screenshot:  res.Screenshot,

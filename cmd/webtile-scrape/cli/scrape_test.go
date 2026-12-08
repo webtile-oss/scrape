@@ -626,3 +626,37 @@ func TestScrapeBadWGConfigExits2WithoutSecrets(t *testing.T) {
 		})
 	}
 }
+
+// TestScrapeThinContentWarningAndJSONOrder checks that plain CLI output warns on stderr for thin HTML pages and that
+// --json serializes success and metadata before the content field, including thinContent and httpError.
+func TestScrapeThinContentWarningAndJSONOrder(t *testing.T) {
+	t.Parallel()
+
+	srv := newScrapeServer(t)
+
+	var plainOut, plainErr bytes.Buffer
+	if code := Execute([]string{"scrape", srv.URL + "/page", "--allow-private"}, &plainOut, &plainErr); code != exitOK {
+		t.Fatalf("plain exit code = %d, want 0 (stderr %q)", code, plainErr.String())
+	}
+	if !strings.HasPrefix(plainErr.String(), "warning: thin content ") {
+		t.Fatalf("plain stderr = %q, want thin content warning", plainErr.String())
+	}
+
+	var jsonOut, jsonErr bytes.Buffer
+	if code := Execute([]string{"scrape", srv.URL + "/page", "--allow-private", "--json"}, &jsonOut, &jsonErr); code != exitOK {
+		t.Fatalf("json exit code = %d, want 0 (stderr %q)", code, jsonErr.String())
+	}
+	if jsonErr.Len() != 0 {
+		t.Fatalf("json stderr = %q, want empty", jsonErr.String())
+	}
+	raw := jsonOut.String()
+	iSuccess := strings.Index(raw, `"success":true`)
+	iMeta := strings.Index(raw, `"metadata":{`)
+	iMarkdown := strings.Index(raw, `"markdown":`)
+	if iSuccess < 0 || iMeta <= iSuccess || iMarkdown <= iMeta {
+		t.Fatalf("json field order wrong (success=%d metadata=%d markdown=%d): %s", iSuccess, iMeta, iMarkdown, raw)
+	}
+	if !strings.Contains(raw, `"thinContent":true`) || !strings.Contains(raw, `"httpError":false`) {
+		t.Fatalf("json missing thinContent/httpError flags: %s", raw)
+	}
+}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,10 +61,12 @@ func TestPoolRendererConvertsEveryField(t *testing.T) {
 		ScreenshotFullPage: true,
 		BlockMedia:         true,
 	}
+	headers := http.Header{"Retry-After": {"15"}, "X-Datadome": {"protected"}}
 	pool := &fakeBrowserPool{result: &browser.RenderResult{
 		FinalURL:    "https://example.com/final",
 		StatusCode:  203,
 		ContentType: "text/html; charset=utf-8",
+		Headers:     headers,
 		HTML:        "<html>body</html>",
 		Title:       "Title",
 		Screenshot:  []byte("png"),
@@ -83,6 +86,7 @@ func TestPoolRendererConvertsEveryField(t *testing.T) {
 		FinalURL:    "https://example.com/final",
 		StatusCode:  203,
 		ContentType: "text/html; charset=utf-8",
+		Headers:     headers,
 		HTML:        "<html>body</html>",
 		Title:       "Title",
 		Screenshot:  []byte("png"),

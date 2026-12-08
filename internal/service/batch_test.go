@@ -418,6 +418,32 @@ func TestBatchCountsBlockedSuccessNotSucceeded(t *testing.T) {
 	}
 }
 
+// TestBatchCountsRateLimitedConsistently checks that RATE_LIMITED errors (auto/browser render) and rate-limited pages
+// returned by forced http render are both counted under Summary.Blocked.
+func TestBatchCountsRateLimitedConsistently(t *testing.T) {
+	t.Parallel()
+
+	urls := []string{
+		"https://a.example/auto-429",
+		"https://b.example/http-429",
+	}
+	fake := newFakePipeline(map[string]scrapeOutcome{
+		urls[0]: {err: rcerr.New(rcerr.CodeRateLimited, "too frequent")},
+		urls[1]: {res: &pipeline.Result{Markdown: "slow down", Metadata: pipeline.Metadata{Engine: "http", Blocked: true, BlockReason: "rate_limited"}}},
+	})
+	l := newTestLocal(fake, t.TempDir())
+	req := validBatchRequest()
+	req.URLs = urls
+
+	res, err := l.Batch(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Batch() error = %v", err)
+	}
+	if res.Summary.Total != 2 || res.Summary.Blocked != 2 || res.Summary.Succeeded != 0 || res.Summary.Failed != 0 {
+		t.Fatalf("Summary = %+v, want total=2 blocked=2 succeeded=0 failed=0", res.Summary)
+	}
+}
+
 // TestBatchTruncatesOnRuneBoundary checks that MaxCharsPerPage cuts text to whole characters, not bytes.
 func TestBatchTruncatesOnRuneBoundary(t *testing.T) {
 	t.Parallel()

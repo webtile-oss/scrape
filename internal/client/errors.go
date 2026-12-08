@@ -47,7 +47,7 @@ func statusError(status int, header http.Header, body []byte) error {
 	rc := rcerr.New(rcerr.Code(answer.Code), answer.Error)
 	if status == http.StatusTooManyRequests && rc.Code == rcerr.CodeRateLimited && header != nil {
 		if wait := parseRetryAfterSeconds(header.Get("Retry-After")); wait > 0 {
-			rc.WithRetryAfter(wait)
+			rc = rc.WithRetryAfter(wait)
 		}
 	}
 	return rc
