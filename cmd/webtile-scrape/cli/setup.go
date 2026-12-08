@@ -170,6 +170,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	undo := fs.Bool("undo", false, "remove the "+setupServerName+" server from the tools that setup connects")
 	allowRoot := fs.Bool("allow-root", false, "allow running as root, which configures the root user's agents")
 	updateCheck := fs.String("update-check", "", "turn the daily release check on or off without asking: on or off")
+	skill := fs.String("skill", skillScopeUser, "where to write the agent skill (SKILL.md) that tells agents how to scrape: user (every project), project (this folder), or off")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -193,6 +194,12 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	}
 	if updateCheckSet && *undo {
 		_, _ = fmt.Fprintln(stderr, "webtile-scrape: --update-check cannot be used with --undo")
+		return exitUsage
+	}
+	switch *skill {
+	case skillScopeUser, skillScopeProject, skillScopeOff:
+	default:
+		_, _ = fmt.Fprintf(stderr, "webtile-scrape: --skill must be user, project or off, got %q\n", *skill)
 		return exitUsage
 	}
 	tools, err := selectSetupTools(*harness)
@@ -224,6 +231,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	for _, tool := range tools {
 		plans = append(plans, run.planTool(ctx, tool))
 	}
+	plans = append(plans, run.planSkills(tools, *skill)...)
 	writeSetupPlan(stdout, command, plans)
 	failures := countSetupState(plans, setupFailed)
 	ucPlan := planUpdateCheck(env, updateCheckRequest{value: updateCheckValue, yes: *yes, undo: *undo, dry: *dry}, stdout)
@@ -246,7 +254,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		if !*yes {
 			tty, err := env.openTerminal()
 			if err != nil {
-				_, _ = fmt.Fprintf(stdout, "No terminal to answer on, so nothing was changed. %s\n", setupNoTerminalHint(command, true, *harness, runtime.GOOS))
+				_, _ = fmt.Fprintf(stdout, "No terminal to answer on, so nothing was changed. %s\n", setupNoTerminalHint(command, true, *harness, *skill, runtime.GOOS))
 				return setupExit(failures)
 			}
 			defer func() { _ = tty.Close() }()
@@ -298,7 +306,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 			if ucPlan.action == updateCheckAsk {
 				_, _ = fmt.Fprintln(stdout, updateCheckNoTerminalLine)
 			}
-			hint := setupNoTerminalHint(command, false, *harness, runtime.GOOS)
+			hint := setupNoTerminalHint(command, false, *harness, *skill, runtime.GOOS)
 			if ucPlan.written {
 				_, _ = fmt.Fprintf(stdout, "No terminal to answer on, so no tools were changed. %s\n", hint)
 			} else {
@@ -351,6 +359,8 @@ func applySetupPlans(ctx context.Context, plans []setupPlan, undo bool, stdout, 
 			_, _ = fmt.Fprintf(stderr, "webtile-scrape: setup: %s: %v\n", p.label, err)
 		case undo:
 			_, _ = fmt.Fprintf(stdout, "%s: removed\n", p.label)
+		case p.verb == "update":
+			_, _ = fmt.Fprintf(stdout, "%s: updated\n", p.label)
 		default:
 			_, _ = fmt.Fprintf(stdout, "%s: added\n", p.label)
 		}
@@ -396,9 +406,9 @@ func setupQuoteShellArg(value, goos string) (string, bool) {
 }
 
 // setupRerunArgs returns the arguments that repeat the setup run without a terminal: --undo when undo is set, --harness
-// with the shell-quoted harness list when harness is non-empty, and --yes. ok is false when harness cannot be quoted on
-// goos.
-func setupRerunArgs(undo bool, harness, goos string) (string, bool) {
+// with the shell-quoted harness list when harness is non-empty, --skill when skill is not the default user scope, and
+// --yes. ok is false when harness cannot be quoted on goos.
+func setupRerunArgs(undo bool, harness, skill, goos string) (string, bool) {
 	parts := []string{"setup"}
 	if undo {
 		parts = append(parts, "--undo")
@@ -410,6 +420,9 @@ func setupRerunArgs(undo bool, harness, goos string) (string, bool) {
 		}
 		parts = append(parts, "--harness", quoted)
 	}
+	if skill != "" && skill != skillScopeUser {
+		parts = append(parts, "--skill", skill)
+	}
 	parts = append(parts, "--yes")
 	return strings.Join(parts, " "), true
 }
@@ -419,8 +432,8 @@ func setupRerunArgs(undo bool, harness, goos string) (string, bool) {
 // binary. Otherwise the absolute path is quoted. On POSIX, single quotes hold every character, and each embedded quote is
 // written as '\”. On Windows, the installer runs in PowerShell, so an absolute path uses the PowerShell call form
 // (& "..." ...); a path or harness with a double quote has no hint: ok is false.
-func setupRerunHint(command string, undo bool, harness, goos string) (hint string, ok bool) {
-	args, ok := setupRerunArgs(undo, harness, goos)
+func setupRerunHint(command string, undo bool, harness, skill, goos string) (hint string, ok bool) {
+	args, ok := setupRerunArgs(undo, harness, skill, goos)
 	if !ok {
 		return "", false
 	}
@@ -439,11 +452,11 @@ func setupRerunHint(command string, undo bool, harness, goos string) (hint strin
 
 // setupNoTerminalHint says how to repeat setup without a terminal, for the shell on goos. When the path cannot be quoted,
 // it names the folder to run setup from instead.
-func setupNoTerminalHint(command string, undo bool, harness, goos string) string {
-	if hint, ok := setupRerunHint(command, undo, harness, goos); ok {
+func setupNoTerminalHint(command string, undo bool, harness, skill, goos string) string {
+	if hint, ok := setupRerunHint(command, undo, harness, skill, goos); ok {
 		return "Run: " + hint
 	}
-	args, ok := setupRerunArgs(undo, harness, goos)
+	args, ok := setupRerunArgs(undo, harness, skill, goos)
 	if !ok {
 		return "This command has a double quote, which the hint cannot quote. Run setup again with --yes."
 	}

@@ -12,8 +12,8 @@
 #   --add-to-path      When INSTALL_DIR is not on PATH, add it to your shell profile without asking.
 #   --no-modify-path   Never edit a shell profile; print the line to add instead.
 #
-# Every other argument is passed to "webtile-scrape setup", for example --yes, --harness claude,codex, --dry-run, or
-# --allow-root. setup reads its answers from /dev/tty, so it also works when this script was piped into sh. Without a
+# Every other argument is passed to "webtile-scrape setup", for example --yes, --harness claude,codex, --dry-run,
+# --skill off (no agent skill file), or --allow-root. setup reads its answers from /dev/tty, so it also works when this script was piped into sh. Without a
 # terminal and without --yes, setup prints its plan and changes nothing.
 #
 # Environment:
