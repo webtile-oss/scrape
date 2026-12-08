@@ -14,6 +14,14 @@ func bigScript(n int) string {
 	return "<script>" + strings.Repeat("a", n) + "</script>"
 }
 
+// waitInterstitial is the shape of a bot-check interstitial that a script replaces: the only body text is a wait
+// message, next to a configuration block and first-party scripts.
+const waitInterstitial = `<!DOCTYPE html><html lang="en"><head><link rel="icon" href="data:;base64,=" />
+<script id="waf-config" type="application/json">{"client":"waf","sdk":"https://static.example/sdk.js"}</script>
+<script src="https://static.example/sdk/browser.js" crossorigin="anonymous"></script></head>
+<body>Please wait... <p id="wci" class="_wafchallengeid"></p><p id="cs" class="eyJ2IjoxfQ"></p>
+<script src="https://static.example/waf/check.js"></script></body></html>`
+
 func TestClassify(t *testing.T) {
 	t.Parallel()
 	cloudflareHeader := http.Header{"Cf-Mitigated": {"challenge"}}
@@ -112,6 +120,39 @@ func TestClassify(t *testing.T) {
 			name: "datadome on 403",
 			in:   Input{StatusCode: 403, Body: "<script src='https://ct.captcha-delivery.com/c.js'></script>"},
 			want: UseBrowser, tag: "challenge_detected",
+		},
+		{
+			name: "wait interstitial with an external script",
+			in:   Input{StatusCode: 200, ContentType: "text/html", Body: waitInterstitial},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "loading message with an external script",
+			in:   Input{StatusCode: 200, ContentType: "text/html", Body: `<body><p>Loading…</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait message without a script is static",
+			in:   Input{StatusCode: 200, ContentType: "text/html", Body: `<body><p>Please wait for the next train.</p></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "wait message only from an analytics script is static",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Please wait.</p><script src="https://www.googletagmanager.com/gtag/js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "loading inside a long article is static",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Loading the dishwasher is easy.</p>` + longParagraph + `<script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "wait message in page chrome does not count",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><nav>Loading menu</nav><p>Short note.</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
 		},
 		{
 			name: "reddit script check on 200",
@@ -314,7 +355,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name: "non empty root is not spa",
-			in: Input{StatusCode: 200, Body: `<body><div id="app">Loading</div>` +
+			in: Input{StatusCode: 200, Body: `<body><div id="app">Hello</div>` +
 				`<script src="/a.js"></script><script src="/b.js"></script><script src="/c.js"></script></body>`},
 			want: AcceptHTTP, tag: "static_sufficient",
 		},

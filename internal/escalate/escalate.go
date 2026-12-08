@@ -72,7 +72,7 @@ const scriptAppMinBytes = 512
 
 // Classify returns the Tier 1 disposition for in. The first matching check wins, in this order:
 // forced_http, browser_option_required, non_html_content, challenge_detected, meta_refresh,
-// spa_shell, empty_content, script_data, static_sufficient.
+// spa_shell, empty_content, script_data, spa_shell for a wait interstitial, static_sufficient.
 func Classify(in Input) Decision {
 	if in.Render == "http" {
 		return Decision{Action: AcceptHTTP, Reason: reasonForcedHTTP}
@@ -97,6 +97,8 @@ func Classify(in Input) Decision {
 		return Decision{Action: UseBrowser, Reason: reasonEmptyContent}
 	case isScriptDataPage(facts):
 		return Decision{Action: UseBrowser, Reason: reasonScriptData}
+	case isWaitInterstitial(facts):
+		return Decision{Action: UseBrowser, Reason: reasonSPAShell}
 	}
 	return Decision{Action: AcceptHTTP, Reason: reasonStaticSufficient}
 }
@@ -134,6 +136,13 @@ func isSPAShell(facts htmlFacts) bool {
 	hasAppScript := facts.externalScript || facts.inlineScriptBytes > spaInlineScriptBytes
 	emptyShell := facts.contentRunes < visibleTextTarget && (facts.emptyRoot || facts.emptyMain) && hasAppScript
 	return emptyShell || (facts.contentRunes < noscriptVisibleTextLimit && facts.noscriptJS)
+}
+
+// isWaitInterstitial reports whether the page is an interstitial that a script replaces: almost no non-chrome
+// content, that content is a wait or loading message (or asks for JavaScript), and a first-party external script
+// is present. Bot checks such as a bare "Please wait..." page have this shape. A truncated scan never matches.
+func isWaitInterstitial(facts htmlFacts) bool {
+	return !facts.truncated && facts.contentRunes < noscriptVisibleTextLimit && facts.waitMessage && facts.externalScript
 }
 
 // isHTMLContentType reports whether contentType is HTML or XHTML. An empty value counts as HTML.

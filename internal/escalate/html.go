@@ -44,6 +44,9 @@ type htmlFacts struct {
 	metaRefresh bool
 	// noscriptJS is set when <noscript> text asks for JavaScript.
 	noscriptJS bool
+	// waitMessage is set when content text outside page chrome is a wait or loading message, or asks for JavaScript
+	// (containsWaitMessage). An interstitial that a script replaces shows such a message.
+	waitMessage bool
 	// emptyRoot is set when an SPA root element or <app-root> has no children and no text.
 	emptyRoot bool
 	// emptyMain is set when a visible <main> or [role="main"] landmark contains no non-whitespace content text.
@@ -147,6 +150,7 @@ func (s *htmlScanner) text(raw []byte) {
 	}
 	s.facts.visibleRunes += countNonSpace(raw, visibleTextTarget-s.facts.visibleRunes)
 	if !s.inNonContent() {
+		s.noteMessages(raw)
 		if need := visibleTextTarget - s.facts.contentRunes; need > 0 {
 			added := countNonSpace(raw, need)
 			s.facts.contentRunes += added
@@ -156,6 +160,14 @@ func (s *htmlScanner) text(raw []byte) {
 		} else if s.mainDepth > 0 && !s.mainHasText && countNonSpace(raw, 1) > 0 {
 			s.mainHasText = true
 		}
+	}
+}
+
+// noteMessages records a wait message in content text. Only short pages are interstitials, so the check stops once
+// the content read so far is long.
+func (s *htmlScanner) noteMessages(raw []byte) {
+	if !s.facts.waitMessage && s.facts.contentRunes < noscriptVisibleTextLimit && containsWaitMessage(raw) {
+		s.facts.waitMessage = true
 	}
 }
 
@@ -388,6 +400,19 @@ func containsJSRequiredMessage[S string | []byte](text S) bool {
 		containsFoldASCII(text, "javascript is required") ||
 		containsFoldASCII(text, "requires javascript") ||
 		containsFoldASCII(text, "turn on javascript")
+}
+
+// containsWaitMessage reports whether text is the message of an interstitial page that a script replaces: a wait or
+// loading message, or a request to enable JavaScript.
+func containsWaitMessage(text []byte) bool {
+	return containsJSRequiredMessage(text) ||
+		containsFoldASCII(text, "please wait") ||
+		containsFoldASCII(text, "loading") ||
+		containsFoldASCII(text, "one moment") ||
+		containsFoldASCII(text, "just a moment") ||
+		containsFoldASCII(text, "checking your browser") ||
+		containsFoldASCII(text, "redirecting") ||
+		containsFoldASCII(text, "enable js")
 }
 
 // countNonSpace counts non-whitespace runes in raw HTML text and stops once the count reaches limit.
