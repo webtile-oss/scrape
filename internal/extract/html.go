@@ -100,11 +100,10 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 		// User selectors removed the body. An empty body keeps the remaining steps well defined.
 		content = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	}
-	// A Reddit thread is built from the page's post and comment elements instead of readability. includeTags take
-	// precedence: the caller chose the content.
+	// includeTags take precedence over a site article: the caller chose the content.
 	var thread *html.Node
 	if opts.OnlyMainContent && len(includes) == 0 {
-		thread = redditThread(root, doc.URL)
+		thread = siteArticle(root, doc)
 	}
 	switch {
 	case thread != nil:
@@ -140,6 +139,16 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 		res.Metadata.Warning = appendWarning(res.Metadata.Warning, selectorsEmptyWarning)
 	}
 	return res, nil
+}
+
+// siteArticle returns the article of a page whose content readability cannot find, built from the page's own data,
+// or nil for every other page: a Reddit thread from its post and comment elements, a YouTube watch page from its
+// player response in the raw body.
+func siteArticle(root *html.Node, doc Document) *html.Node {
+	if article := redditThread(root, doc.URL); article != nil {
+		return article
+	}
+	return youTubeWatch(doc.Body, doc.URL)
 }
 
 // cutRuneBoundary returns the largest index at or below limit where body can be cut without splitting a UTF-8 rune.
