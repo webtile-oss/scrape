@@ -2,6 +2,7 @@ package escalate
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -13,8 +14,10 @@ const challengeScanLimit = 256 << 10
 // Strong markers match at any status from 200 to 599: the cf-mitigated header and the exact "Just a moment..." title
 // (Cloudflare), and Reddit's two interstitials, its script check (title exactly "Reddit" and a form with the
 // js_challenge and jsc_token fields) and its CAPTCHA page (title exactly "Reddit - Prove your humanity"). Vendor markers
-// (DataDome, PerimeterX, Akamai, and the Cloudflare challenge-platform path) match only at statuses 403, 429, and 503.
-// Only the first 256 KiB of body is scanned. vendor is empty when blocked is false.
+// (DataDome, PerimeterX, Akamai, and the Cloudflare challenge-platform path) match only at statuses 401, 403, 429, and
+// 503: a bot block answers with one of them (DataDome answers some sites with 401). Akamai is recognized by its
+// error host, by "Reference #" next to "Access Denied", or by an Akamai reference ID such as
+// 0.b797d817.1796735743.8527e56d. Only the first 256 KiB of body is scanned. vendor is empty when blocked is false.
 func DetectChallenge(status int, header http.Header, body string) (blocked bool, vendor string) {
 	if status < 200 || status > 599 {
 		return false, ""
@@ -32,7 +35,7 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 	}
 
 	switch status {
-	case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 	default:
 		return false, ""
 	}
@@ -44,11 +47,17 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 	case containsFoldASCII(scanned, "px-captcha") || containsFoldASCII(scanned, "perimeterx") || containsFoldASCII(scanned, "/_px"):
 		return true, "perimeterx"
 	case containsFoldASCII(scanned, "errors.edgesuite.net") ||
-		(containsFoldASCII(scanned, "reference #") && containsFoldASCII(scanned, "access denied")):
+		(containsFoldASCII(scanned, "reference #") && containsFoldASCII(scanned, "access denied")) ||
+		akamaiReferenceID.MatchString(scanned):
 		return true, "akamai"
 	}
 	return false, ""
 }
+
+// akamaiReferenceID matches the reference ID that Akamai prints on its block pages: a short decimal, 8 hex digits, a
+// 10-digit Unix time and a hex suffix, separated by dots (for example 18.4f2a1102.1700000000.5d2a7b1c). It is applied
+// to at most challengeScanLimit bytes and only at the block statuses; RE2 matching is linear in the input.
+var akamaiReferenceID = regexp.MustCompile(`(?:^|[^0-9A-Za-z.])[0-9]{1,3}\.[0-9a-f]{8}\.[0-9]{10}\.[0-9a-f]{4,16}(?:$|[^0-9A-Za-z.])`)
 
 // isRedditChallenge reports whether a page with the given first title is one of Reddit's challenge interstitials:
 // the script check, titled "Reddit" with a form that carries the js_challenge and jsc_token fields, or the CAPTCHA

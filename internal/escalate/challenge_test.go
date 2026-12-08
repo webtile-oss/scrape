@@ -21,6 +21,18 @@ const redditCaptchaPage = `<!DOCTYPE html><html><head><title>Reddit - Prove your
 <body><h1>Prove your humanity</h1><p>Complete the challenge below and let us know you are a real person.</p>
 <form method="POST"><div class="g-recaptcha"></div><textarea name="g-recaptcha-response"></textarea></form></body></html>`
 
+// dataDome401 is the shape of a DataDome block that answers with 401: a one-line message and the DataDome loader.
+const dataDome401 = `<html lang="en"><head><title>news.example</title></head><body style="margin:0">
+<p id="cmsg">Please enable JS and disable any ad blocker</p><script data-cfasync="false">var dd={'rt':'i','cid':'AHrl',
+'host':'geo.captcha-delivery.com'}</script><script data-cfasync="false" src="https://ct.captcha-delivery.com/i.js"></script>
+</body></html>`
+
+// akamaiReference403 is the shape of an Akamai bot block that shows only an apology and the reference ID.
+const akamaiReference403 = `<!DOCTYPE html><html lang="en"><head><title>Error Page | Shop</title></head><body><main>
+<p class="error-header__headline">SORRY</p><div id="error-info"><p>Something went wrong on our end</p><hr>
+<p class="reference-id">0.b797d817.1796735743.8527e56d</p><hr><p>Please go back and try again.</p></div></main>
+<script src="/6Cjy-7/rn8JCt/DAuHiu/xIsgNAw-/A/cp9wmXaz3rYr?v=1" defer></script></body></html>`
+
 func TestDetectChallenge(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -107,6 +119,42 @@ func TestDetectChallenge(t *testing.T) {
 			name:        "just a moment text outside title is not a challenge",
 			status:      200,
 			body:        `<p>Just a moment...</p>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "datadome block on 401",
+			status:      401,
+			body:        dataDome401,
+			wantBlocked: true, wantVendor: "datadome",
+		},
+		{
+			name:        "akamai reference id on 403",
+			status:      403,
+			body:        akamaiReference403,
+			wantBlocked: true, wantVendor: "akamai",
+		},
+		{
+			name:        "akamai reference id on 200 is not a challenge",
+			status:      200,
+			body:        akamaiReference403,
+			wantBlocked: false,
+		},
+		{
+			name:        "ordinary 401 login page is not a challenge",
+			status:      401,
+			body:        `<html><head><title>Sign in</title></head><body><h1>Sign in required</h1><form><input name="user"></form></body></html>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "ordinary 403 forbidden page is not a challenge",
+			status:      403,
+			body:        `<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1><p>nginx/1.25.3 build 1.2.12345678.1700000000</p></body></html>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "version number shaped like a reference id inside a longer token is not a challenge",
+			status:      403,
+			body:        `<p>build v2.1.0.deadbeef.1700000000.abcd1234.x</p><p>id a18.4f2a1102.1700000000.5d2a7b1c</p>`,
 			wantBlocked: false,
 		},
 		{
