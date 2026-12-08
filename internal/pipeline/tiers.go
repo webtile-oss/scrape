@@ -250,7 +250,8 @@ func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
 		if err != nil {
 			return page{}, rcerr.Wrap(rcerr.CodeFetchFailed, "parse rendered final URL", err)
 		}
-		finalURL = u
+		// A page that the browser reached through Reddit's script check carries the check's parameters.
+		finalURL = escalate.StripChallengeQuery(u)
 	}
 	warnings := append([]string(nil), rr.Warnings...)
 	if rr.Truncated {

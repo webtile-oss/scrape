@@ -645,9 +645,15 @@ func TestScrapeRedditThread(t *testing.T) {
 		wantWarning  string
 	}{
 		{
-			name:         "script check escalates and the rendered thread is cleaned",
-			req:          Request{OnlyMainContent: true},
-			renderer:     &fakeRenderer{render: renderPage(string(thread))},
+			name: "script check escalates and the rendered thread is cleaned",
+			req:  Request{OnlyMainContent: true},
+			renderer: &fakeRenderer{render: func(_ context.Context, req RenderRequest) (*RenderResult, error) {
+				// The browser lands on the thread with the script check's parameters in the address.
+				return &RenderResult{
+					FinalURL:   req.URL + "?solution=ab&js_challenge=1&jsc_token=cd&jsc_orig_r=",
+					StatusCode: http.StatusOK, ContentType: "text/html; charset=utf-8", HTML: string(thread),
+				}, nil
+			}},
 			wantEngine:   engineBrowser,
 			wantMarkdown: []string{"# Is the gopher a good mascot?", "- **u/lily\\_pad** · 42 points · 2026-03-04", "4 of 7 comments"},
 		},
@@ -711,6 +717,9 @@ func TestScrapeRedditThread(t *testing.T) {
 			}
 			if tt.wantEngine == engineBrowser && (!m.Escalated || m.EscalatedReason != "challenge_detected") {
 				t.Fatalf("escalated/reason = %t/%q, want true/challenge_detected", m.Escalated, m.EscalatedReason)
+			}
+			if want := "http://www.reddit.com" + redditThreadPath; m.URL != want {
+				t.Fatalf("URL = %q, want %q without the script check's parameters", m.URL, want)
 			}
 			if m.Warning != tt.wantWarning {
 				t.Fatalf("Warning = %q, want %q", m.Warning, tt.wantWarning)

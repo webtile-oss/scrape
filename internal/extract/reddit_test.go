@@ -291,7 +291,7 @@ func itemLevels(list *html.Node) []int {
 	return levels
 }
 
-// FuzzRedditThread feeds arbitrary page bodies from a Reddit address through the HTML pipeline. The page is untrusted
+// FuzzRedditThread feeds arbitrary page bodies from a Reddit address to the thread and listing builders. The page is untrusted
 // input: whatever its markup, extraction must not panic, and a thread article, when built, must stay a valid tree.
 func FuzzRedditThread(f *testing.F) {
 	body, err := os.ReadFile("testdata/reddit/thread.html")
@@ -299,6 +299,7 @@ func FuzzRedditThread(f *testing.F) {
 		f.Fatalf("read fixture: %v", err)
 	}
 	f.Add(string(body))
+	f.Add(redditListingPage)
 	f.Add(`<shreddit-post view-context="CommentsPage" comment-count="99999999999999999999"></shreddit-post>`)
 	f.Add(`<shreddit-post view-context="CommentsPage"></shreddit-post><shreddit-comment depth="9223372036854775807">` +
 		`<shreddit-comment depth="-9"><div slot="comment"><a href="/search/?cId=1"><a href="/search/?cId=2">x</a></a></div>` +
@@ -313,15 +314,16 @@ func FuzzRedditThread(f *testing.F) {
 		if err != nil {
 			return
 		}
-		article := redditThread(root, pageURL)
-		if article == nil {
-			return
-		}
-		if err := html.Render(io.Discard, article); err != nil {
-			t.Fatalf("render thread article: %v", err)
-		}
-		if _, err := newConverter().ConvertNode(article); err != nil {
-			t.Fatalf("convert thread article: %v", err)
+		for _, article := range []*html.Node{redditThread(root, pageURL), redditListing(root, pageURL, "t")} {
+			if article == nil {
+				continue
+			}
+			if err := html.Render(io.Discard, article); err != nil {
+				t.Fatalf("render article: %v", err)
+			}
+			if _, err := newConverter().ConvertNode(article); err != nil {
+				t.Fatalf("convert article: %v", err)
+			}
 		}
 	})
 }
@@ -365,5 +367,47 @@ func TestRedditHelpers(t *testing.T) {
 		if got := isRedditHost(tt.host); got != tt.want {
 			t.Errorf("isRedditHost(%q) = %t, want %t", tt.host, got, tt.want)
 		}
+	}
+}
+
+// redditListingPage is a hand-written subreddit page with invented posts: a link post, a text post, a promoted post
+// and the page controls around them.
+const redditListingPage = `<!DOCTYPE html><html><head><title>Pond club news</title></head><body><shreddit-app>
+<nav><a href="https://www.reddit.com/login/">Log In</a></nav><main>
+<shreddit-post permalink="/r/examplesub/comments/a1/new_pond_pump/" content-href="https://pumps.example/review"
+  view-context="SubredditFeed" comment-count="3" created-timestamp="2026-03-04T05:06:07.000000+0000"
+  post-title="New pond pump" post-type="link" score="12" subreddit-prefixed-name="r/examplesub" author="lily_pad">
+  <button>Upvote</button><button>Join</button></shreddit-post>
+<shreddit-ad-post class="promotedlink" post-title="Buy garden hoses"><a href="https://ads.example/x">Shop Now</a></shreddit-ad-post>
+<shreddit-post permalink="/r/examplesub/comments/a2/frog_census/"
+  content-href="https://www.reddit.com/r/examplesub/comments/a2/frog_census/" view-context="SubredditFeed"
+  comment-count="1" created-timestamp="2026-03-05T05:06:07.000000+0000" post-title="Frog census [results]"
+  post-type="text" score="1" subreddit-prefixed-name="r/examplesub" author="reed_bed"><button>Share</button></shreddit-post>
+</main><aside><a href="https://www.reddit.com/r/othersub/">Related community</a></aside></shreddit-app></body></html>`
+
+const redditListingMarkdown = "# Pond club news\n\n" +
+	"1. [**New pond pump**](https://www.reddit.com/r/examplesub/comments/a1/new_pond_pump/)\n" +
+	"   \n" +
+	"   r/examplesub · u/lily\\_pad · 12 points · 3 comments · 2026-03-04\n" +
+	"   \n" +
+	"   Link: [https://pumps.example/review](https://pumps.example/review)\n" +
+	"2. [**Frog census \\[results\\]**](https://www.reddit.com/r/examplesub/comments/a2/frog_census/)\n" +
+	"   \n" +
+	"   r/examplesub · u/reed\\_bed · 1 point · 1 comment · 2026-03-05"
+
+func TestRedditListing(t *testing.T) {
+	t.Parallel()
+
+	res := extractFixture(t, "https://www.reddit.com/r/examplesub/", redditListingPage, Options{OnlyMainContent: true})
+	if res.Markdown != redditListingMarkdown {
+		t.Fatalf("Markdown =\n%s\n\nwant\n%s", res.Markdown, redditListingMarkdown)
+	}
+	other := extractFixture(t, "https://forum.example/r/examplesub/", redditListingPage, Options{OnlyMainContent: true})
+	if strings.Contains(other.Markdown, "r/examplesub · u/lily") {
+		t.Fatalf("listing built for another host; Markdown:\n%s", other.Markdown)
+	}
+	empty := strings.ReplaceAll(redditListingPage, "post-title=", "data-title=")
+	if res := extractFixture(t, "https://www.reddit.com/r/examplesub/", empty, Options{OnlyMainContent: true}); strings.Contains(res.Markdown, "1. [**") {
+		t.Fatalf("listing built from posts without titles; Markdown:\n%s", res.Markdown)
 	}
 }

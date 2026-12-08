@@ -19,6 +19,7 @@ import (
 
 var (
 	redditPostSelector    = cascadia.MustCompile(`shreddit-post[view-context="CommentsPage"]`)
+	redditFeedSelector    = cascadia.MustCompile("shreddit-post")
 	redditCommentSelector = cascadia.MustCompile("shreddit-comment")
 	redditPostBodySel     = cascadia.MustCompile(`[property="schema:articleBody"]`)
 	redditPostBodyIDSel   = cascadia.MustCompile(`[slot="text-body"] [id$="-post-rtjson-content"]`)
@@ -88,6 +89,61 @@ func redditThread(root *html.Node, pageURL *url.URL) *html.Node {
 		article.AppendChild(note)
 	}
 	unwrapRedditSearchLinks(article, pageURL)
+	return article
+}
+
+// redditListing returns a clean list of the posts of a Reddit listing page (a subreddit, the front page, a search),
+// or nil when root is not one: the page must come from reddit.com or a subdomain and hold at least one <shreddit-post>
+// and no comments page post. The list keeps the page order; each item links the post title to its thread and carries
+// a line with subreddit, author, score, comment count and date, and the link of a link post. Promoted posts are
+// <shreddit-ad-post> elements and are left out with the rest of the page.
+func redditListing(root *html.Node, pageURL *url.URL, title string) *html.Node {
+	if pageURL == nil || !isRedditHost(pageURL.Hostname()) || cascadia.Query(root, redditPostSelector) != nil {
+		return nil
+	}
+	posts := cascadia.QueryAll(root, redditFeedSelector)
+	if len(posts) == 0 {
+		return nil
+	}
+	article := element(atom.Article, "article")
+	if title != "" {
+		article.AppendChild(textElement(atom.H1, "h1", title))
+	}
+	list := element(atom.Ol, "ol")
+	for _, post := range posts {
+		postTitle := strings.TrimSpace(attrOf(post, "post-title"))
+		if postTitle == "" {
+			continue
+		}
+		li := element(atom.Li, "li")
+		head := element(atom.P, "p")
+		if thread, ok := resolveHTTP(pageURL, attrOf(post, "permalink")); ok {
+			a := textElement(atom.A, "a", postTitle)
+			a.Attr = []html.Attribute{{Key: "href", Val: thread}}
+			strong := element(atom.Strong, "strong")
+			strong.AppendChild(a)
+			head.AppendChild(strong)
+		} else {
+			head.AppendChild(textElement(atom.Strong, "strong", postTitle))
+		}
+		li.AppendChild(head)
+		if line := redditPostLine(post); line != "" {
+			li.AppendChild(textElement(atom.P, "p", line))
+		}
+		if link := redditPostLink(post, pageURL); link != "" {
+			p := element(atom.P, "p")
+			p.AppendChild(&html.Node{Type: html.TextNode, Data: "Link: "})
+			a := textElement(atom.A, "a", link)
+			a.Attr = []html.Attribute{{Key: "href", Val: link}}
+			p.AppendChild(a)
+			li.AppendChild(p)
+		}
+		list.AppendChild(li)
+	}
+	if list.FirstChild == nil {
+		return nil
+	}
+	article.AppendChild(list)
 	return article
 }
 

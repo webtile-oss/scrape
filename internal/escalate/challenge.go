@@ -2,6 +2,7 @@ package escalate
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -58,6 +59,48 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 // 10-digit Unix time and a hex suffix, separated by dots (for example 18.4f2a1102.1700000000.5d2a7b1c). It is applied
 // to at most challengeScanLimit bytes and only at the block statuses; RE2 matching is linear in the input.
 var akamaiReferenceID = regexp.MustCompile(`(?:^|[^0-9A-Za-z.])[0-9]{1,3}\.[0-9a-f]{8}\.[0-9]{10}\.[0-9a-f]{4,16}(?:$|[^0-9A-Za-z.])`)
+
+// redditChallengeParams are the query parameters that Reddit's script check adds to the page address when it submits.
+var redditChallengeParams = []string{"solution", "js_challenge", "jsc_token", "jsc_orig_r"}
+
+// StripChallengeQuery returns u without the query parameters that Reddit's script check adds (solution, js_challenge,
+// jsc_token, jsc_orig_r), or u itself when its host is not reddit.com or a subdomain or it lacks js_challenge and
+// jsc_token. The other parameters keep their order.
+func StripChallengeQuery(u *url.URL) *url.URL {
+	if u == nil || u.RawQuery == "" {
+		return u
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host != "reddit.com" && !strings.HasSuffix(host, ".reddit.com") {
+		return u
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || !q.Has("js_challenge") || !q.Has("jsc_token") {
+		return u
+	}
+	kept := make([]string, 0, 4)
+	for _, part := range strings.Split(u.RawQuery, "&") {
+		name, _, _ := strings.Cut(part, "=")
+		if key, err := url.QueryUnescape(name); err == nil && isRedditChallengeParam(key) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	clean := *u
+	clean.RawQuery = strings.Join(kept, "&")
+	clean.ForceQuery = false
+	return &clean
+}
+
+// isRedditChallengeParam reports whether name is one of redditChallengeParams.
+func isRedditChallengeParam(name string) bool {
+	for _, p := range redditChallengeParams {
+		if name == p {
+			return true
+		}
+	}
+	return false
+}
 
 // isRedditChallenge reports whether a page with the given first title is one of Reddit's challenge interstitials:
 // the script check, titled "Reddit" with a form that carries the js_challenge and jsc_token fields, or the CAPTCHA

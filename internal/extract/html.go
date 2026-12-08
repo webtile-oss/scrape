@@ -142,10 +142,13 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 }
 
 // siteArticle returns the article of a page whose content readability cannot find, built from the page's own data,
-// or nil for every other page: a Reddit thread from its post and comment elements, a YouTube watch page from its
-// player response in the raw body.
+// or nil for every other page: a Reddit thread from its post and comment elements, a Reddit listing from its post
+// elements, a YouTube watch page from its player response in the raw body.
 func siteArticle(root *html.Node, doc Document) *html.Node {
 	if article := redditThread(root, doc.URL); article != nil {
+		return article
+	}
+	if article := redditListing(root, doc.URL, textOf(cascadia.Query(root, titleSelector))); article != nil {
 		return article
 	}
 	return youTubeWatch(doc.Body, doc.URL)

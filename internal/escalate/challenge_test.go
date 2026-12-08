@@ -2,6 +2,7 @@ package escalate
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -325,5 +326,39 @@ func TestDetectChallenge(t *testing.T) {
 				t.Fatalf("DetectChallenge() = (%t, %q), want (%t, %q)", blocked, vendor, tt.wantBlocked, tt.wantVendor)
 			}
 		})
+	}
+}
+
+func TestStripChallengeQuery(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ in, want string }{
+		{
+			"https://www.reddit.com/r/golang/?solution=d5e5&js_challenge=1&jsc_token=2824&jsc_orig_r=",
+			"https://www.reddit.com/r/golang/",
+		},
+		{
+			"https://www.reddit.com/r/golang/?sort=top&solution=1&js_challenge=1&jsc_token=2&t=week",
+			"https://www.reddit.com/r/golang/?sort=top&t=week",
+		},
+		{"https://www.reddit.com/r/golang/?solution=1&sort=top", "https://www.reddit.com/r/golang/?solution=1&sort=top"},
+		{"https://example.com/?js_challenge=1&jsc_token=2", "https://example.com/?js_challenge=1&jsc_token=2"},
+		{"https://notreddit.com/?js_challenge=1&jsc_token=2", "https://notreddit.com/?js_challenge=1&jsc_token=2"},
+		{"https://www.reddit.com/r/golang/#top", "https://www.reddit.com/r/golang/#top"},
+	}
+	for _, tt := range tests {
+		u, err := url.Parse(tt.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := StripChallengeQuery(u).String(); got != tt.want {
+			t.Errorf("StripChallengeQuery(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+		if u.String() != tt.in {
+			t.Errorf("StripChallengeQuery changed its argument to %q", u.String())
+		}
+	}
+	if StripChallengeQuery(nil) != nil {
+		t.Error("StripChallengeQuery(nil) != nil")
 	}
 }
