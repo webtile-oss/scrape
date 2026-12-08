@@ -488,3 +488,36 @@ func TestClassify(t *testing.T) {
 		})
 	}
 }
+
+// FuzzClassify feeds arbitrary Tier 1 responses to Classify and DetectChallenge. Every body comes from an untrusted
+// site: the classifier must not panic, must give one of the documented reasons, and must give the same answer twice.
+func FuzzClassify(f *testing.F) {
+	f.Add(200, "text/html", longParagraph)
+	f.Add(200, "text/html; charset=utf-8", `<div id="root"></div><script src="/app.js"></script>`)
+	f.Add(403, "text/html", `<script src="https://ct.captcha-delivery.com/c.js"></script>`)
+	f.Add(200, "", redditScriptCheck)
+	f.Add(200, "text/html", redditCaptchaPage)
+	f.Add(200, "text/html", `<meta http-equiv="refresh" content="0;url=/x"><title>Just a moment...</title>`)
+	f.Add(200, "text/html", "<title"+strings.Repeat("<", 300000))
+	f.Add(503, "application/json", `{"a":1}`)
+	f.Add(200, "text/html", `<noscript>Please enable JavaScript</noscript><main hidden></main><script>`+strings.Repeat("x", 600)+`</script>`)
+	known := map[string]bool{
+		reasonForcedHTTP: true, reasonBrowserOptionRequired: true, reasonNonHTMLContent: true, reasonChallengeDetected: true,
+		reasonMetaRefresh: true, reasonSPAShell: true, reasonScriptData: true, reasonEmptyContent: true,
+		reasonStaticSufficient: true,
+	}
+	f.Fuzz(func(t *testing.T, status int, contentType, body string) {
+		in := Input{StatusCode: status, ContentType: contentType, Body: body}
+		got := Classify(in)
+		if !known[got.Reason] {
+			t.Fatalf("Classify reason %q is not a documented tag", got.Reason)
+		}
+		if again := Classify(in); again != got {
+			t.Fatalf("Classify is not deterministic: %+v then %+v", got, again)
+		}
+		blocked, vendor := DetectChallenge(status, nil, body)
+		if blocked != (vendor != "") {
+			t.Fatalf("DetectChallenge = %t, %q: a vendor is set exactly when blocked", blocked, vendor)
+		}
+	})
+}

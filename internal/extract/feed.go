@@ -12,6 +12,10 @@ import (
 )
 
 // extractFeed renders an RSS or Atom feed as structured Markdown and keeps the raw XML in RawHTML.
+//
+// The feed is untrusted: links are resolved against the feed address and only absolute http and https links are kept,
+// in the Markdown and in Links (de-duplicated in feed order). An item whose link has another scheme, such as
+// javascript:, keeps its title as plain text.
 func extractFeed(doc Document) (*Result, error) {
 	feed, err := gofeed.NewParser().Parse(bytes.NewReader(doc.Body))
 	if err != nil {
@@ -21,8 +25,8 @@ func extractFeed(doc Document) (*Result, error) {
 	conv := newConverter()
 	var md strings.Builder
 	md.WriteString("# " + collapseSpace(feed.Title) + "\n\n")
-	if feed.Link != "" {
-		md.WriteString(feed.Link + "\n\n")
+	if link, ok := resolveHTTP(doc.URL, feed.Link); ok {
+		md.WriteString(escapeLinkDestination(link) + "\n\n")
 	}
 	if feed.Description != "" {
 		md.WriteString(feed.Description + "\n\n")
@@ -37,17 +41,22 @@ func extractFeed(doc Document) (*Result, error) {
 		},
 	}
 	var warnings []string
+	seen := make(map[string]bool)
 	for _, item := range feed.Items {
+		link, hasLink := resolveHTTP(doc.URL, item.Link)
 		title := collapseSpace(item.Title)
-		if title == "" {
-			title = item.Link
+		if title == "" && hasLink {
+			title = link
 		}
 		if title == "" {
 			title = "Untitled"
 		}
-		if item.Link != "" {
-			fmt.Fprintf(&md, "## [%s](%s)\n\n", escapeLinkText(title), escapeLinkDestination(item.Link))
-			res.Links = append(res.Links, item.Link)
+		if hasLink {
+			fmt.Fprintf(&md, "## [%s](%s)\n\n", escapeLinkText(title), escapeLinkDestination(link))
+			if !seen[link] {
+				seen[link] = true
+				res.Links = append(res.Links, link)
+			}
 		} else {
 			md.WriteString("## " + title + "\n\n")
 		}

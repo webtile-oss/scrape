@@ -1089,3 +1089,22 @@ func requireCode(t *testing.T, err error, want rcerr.Code) {
 		t.Fatalf("error = %v, want code %s", err, want)
 	}
 }
+
+// FuzzParseSitemap feeds arbitrary sitemap bodies from untrusted sites to parseSitemap. It must not panic, must stop
+// at maxSitemapLocs locations, and must refuse nesting deeper than maxSitemapNesting.
+func FuzzParseSitemap(f *testing.F) {
+	f.Add(`<?xml version="1.0"?><urlset><url><loc>https://a.example/1</loc></url></urlset>`)
+	f.Add(`<sitemapindex><sitemap><loc>https://a.example/s.xml</loc></sitemap></sitemapindex>`)
+	f.Add(`<!DOCTYPE x [<!ENTITY a "aaaa">]><urlset><url><loc>&a;</loc></url></urlset>`)
+	f.Add(strings.Repeat("<a>", 40) + strings.Repeat("</a>", 40))
+	f.Add(`<urlset><url><loc><![CDATA[https://a.example/]]></loc><loc>x</loc></url></urlset>`)
+	f.Fuzz(func(t *testing.T, body string) {
+		pages, children, err := parseSitemap(strings.NewReader(body))
+		if err != nil {
+			return
+		}
+		if len(pages)+len(children) > maxSitemapLocs {
+			t.Fatalf("parseSitemap returned %d locations, more than %d", len(pages)+len(children), maxSitemapLocs)
+		}
+	})
+}

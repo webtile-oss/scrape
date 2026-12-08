@@ -2,6 +2,7 @@ package extract
 
 import (
 	"html"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,6 +112,32 @@ func TestExtractFeedEscapesUntrustedText(t *testing.T) {
 		"## [http://e.example/2](http://e.example/2)",
 	})
 	mustNotContain(t, "Markdown", res.Markdown, []string{"\n# Injected", "## [A ] b"})
+}
+
+// TestExtractFeedKeepsOnlyHTTPLinks checks that a hostile feed cannot put a script or data link into the Markdown or
+// into Links, that relative item links are resolved against the feed address, and that Links has no duplicates.
+func TestExtractFeedKeepsOnlyHTTPLinks(t *testing.T) {
+	t.Parallel()
+	const rss = `<?xml version="1.0"?>
+<rss version="2.0"><channel><title>C</title><link>javascript:alert(1)</link>
+<item><title>Script</title><link>javascript:alert(2)</link></item>
+<item><title>Data</title><link>data:text/html,x</link></item>
+<item><title>Relative</title><link>/posts/1</link></item>
+<item><title>Again</title><link>https://feeds.example/posts/1</link></item>
+<item><title></title><link>vbscript:x</link></item>
+</channel></rss>`
+	res := mustExtract(t, Document{URL: mustURL(t, "https://feeds.example/rss.xml"), ContentType: "application/rss+xml", Body: []byte(rss)}, Options{})
+	mustContain(t, "Markdown", res.Markdown, []string{
+		"## Script\n\n",
+		"## Data\n\n",
+		"## [Relative](https://feeds.example/posts/1)",
+		"## [Again](https://feeds.example/posts/1)",
+		"## Untitled\n\n",
+	})
+	mustNotContain(t, "Markdown", res.Markdown, []string{"javascript:", "data:", "vbscript:"})
+	if want := []string{"https://feeds.example/posts/1"}; !slices.Equal(res.Links, want) {
+		t.Fatalf("Links = %q, want %q", res.Links, want)
+	}
 }
 
 func TestExtractFeedSkipsItemSummaryTooDeep(t *testing.T) {

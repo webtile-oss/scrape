@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"io"
 	"runtime"
 	"strings"
@@ -544,4 +545,65 @@ func TestDecodeCharsetUTF8ReturnsInputWithoutCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fuzzCodings are the Content-Encoding values FuzzReadBody chooses from, including stacked and unknown codings.
+var fuzzCodings = []string{"", "identity", "gzip", "deflate", "br", "zstd", "gzip, gzip", "gzip, br, zstd", "gzip, gzip, gzip, gzip", "x-unknown"}
+
+// FuzzReadBody feeds arbitrary compressed bodies from untrusted servers to readBody. Whatever the bytes and the
+// coding, it must not panic and must never return more than the limit: a decompression bomb or a broken stream ends
+// in BODY_TOO_LARGE or FETCH_FAILED once mapped by failure, as Fetch does.
+func FuzzReadBody(f *testing.F) {
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	_, _ = w.Write(bytes.Repeat([]byte("a"), 1<<20))
+	_ = w.Close()
+	f.Add(uint8(2), gz.Bytes())
+	f.Add(uint8(0), []byte("plain"))
+	f.Add(uint8(3), []byte{0x78, 0x9c, 0x03, 0x00})
+	f.Add(uint8(5), []byte{0x28, 0xb5, 0x2f, 0xfd})
+	f.Fuzz(func(t *testing.T, coding uint8, body []byte) {
+		const limit = 64 << 10
+		data, err := readBody(bytes.NewReader(body), fuzzCodings[int(coding)%len(fuzzCodings)], limit)
+		if err != nil {
+			// Fetch maps a read error with failure, as finish does.
+			if code, ok := rcerr.CodeOf(failure(context.Background(), err)); !ok || (code != rcerr.CodeBodyTooLarge && code != rcerr.CodeFetchFailed) {
+				t.Fatalf("readBody error %v, want BODY_TOO_LARGE or FETCH_FAILED", err)
+			}
+			return
+		}
+		if len(data) > limit {
+			t.Fatalf("readBody returned %d bytes, more than the %d-byte limit", len(data), limit)
+		}
+	})
+}
+
+// FuzzDecodeCharset feeds arbitrary bytes and Content-Type values from untrusted servers to decodeCharset. A textual
+// body must come back as valid UTF-8 without a BOM and within the limit, whatever its declared or sniffed charset.
+func FuzzDecodeCharset(f *testing.F) {
+	f.Add([]byte("caf\xe9"), "text/html; charset=windows-1252")
+	f.Add([]byte("\xef\xbb\xbfhello"), "text/plain")
+	f.Add([]byte(`<meta charset="shift_jis">`+"\x82\xa0"), "text/html")
+	f.Add([]byte("\xff\xfeh\x00i\x00"), "text/html; charset=utf-16")
+	f.Add([]byte("\x1b$B$\"\x1b(B"), "text/html; charset=iso-2022-jp")
+	f.Fuzz(func(t *testing.T, data []byte, contentType string) {
+		const limit = 64 << 10
+		mediaType := mediaTypeOf(contentType)
+		out, _, err := decodeCharset(data, mediaType, contentType, limit)
+		if err != nil {
+			if code, ok := rcerr.CodeOf(err); !ok || (code != rcerr.CodeBodyTooLarge && code != rcerr.CodeFetchFailed) {
+				t.Fatalf("decodeCharset error %v, want BODY_TOO_LARGE or FETCH_FAILED", err)
+			}
+			return
+		}
+		if !isTextual(mediaType) {
+			if !bytes.Equal(out, data) {
+				t.Fatal("decodeCharset changed a non-textual body")
+			}
+			return
+		}
+		if !utf8.Valid(out) || bytes.HasPrefix(out, []byte(utf8BOM)) || len(out) > limit {
+			t.Fatalf("decodeCharset output: valid UTF-8 %t, BOM %t, %d bytes (limit %d)", utf8.Valid(out), bytes.HasPrefix(out, []byte(utf8BOM)), len(out), limit)
+		}
+	})
 }

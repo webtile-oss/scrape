@@ -189,3 +189,62 @@ func TestExtractNoTruncationWhenWithinLimit(t *testing.T) {
 		t.Fatalf("OriginalChars = %d, want 3", res.Metadata.OriginalChars)
 	}
 }
+
+// fuzzMediaTypes are the content types FuzzExtract chooses from: every pipeline except PDF, which has its own target,
+// plus an empty type that is sniffed from the body.
+var fuzzMediaTypes = []string{
+	"text/html; charset=utf-8", "application/xhtml+xml", "application/rss+xml", "application/atom+xml", "application/xml",
+	"text/xml", "image/svg+xml", "application/json", "application/ld+json", "text/plain", "text/markdown", "",
+}
+
+// FuzzExtract feeds arbitrary bodies from untrusted sites through every non-PDF pipeline. Extraction may refuse a body
+// with UNSUPPORTED_FORMAT, but it must not panic (Extract turns a panic into EXTRACT_FAILED "extraction panicked"),
+// must keep Markdown and HTML within MaxChars, must return only absolute http and https links and images, and must
+// report a main-content ratio between 0 and 1.
+func FuzzExtract(f *testing.F) {
+	f.Add(uint8(0), false, true, 500, `<html><head><title>T</title></head><body><main><h1>T</h1><p>Text</p></main></body></html>`)
+	f.Add(uint8(0), true, true, 500, `<shreddit-post view-context="CommentsPage" post-title="x"></shreddit-post><shreddit-comment depth="1"></shreddit-comment>`)
+	f.Add(uint8(2), false, true, 500, `<rss version="2.0"><channel><title>F</title><item><title>I</title><link>javascript:x</link></item></channel></rss>`)
+	f.Add(uint8(3), false, false, 0, `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>E</title></entry></feed>`)
+	f.Add(uint8(4), false, true, 500, `<?xml version="1.0"?><a><b>`+strings.Repeat("<c>", 2000)+`</b></a>`)
+	f.Add(uint8(7), false, true, 500, `{"a":[1,2,{"b":"`+strings.Repeat("\\u0000", 100)+`"}]}`)
+	f.Add(uint8(9), false, true, 500, "```\n```\n# x")
+	f.Add(uint8(11), false, true, 500, "\xef\xbb\xbf<html><a href=\"//x\">y</a><img src=\"data:,x\">")
+	f.Add(uint8(0), false, true, 500, strings.Repeat("<div>", 600)+"deep"+strings.Repeat("</div>", 600))
+	f.Fuzz(func(t *testing.T, kind uint8, reddit, onlyMain bool, maxChars int, body string) {
+		host := "https://example.com/a/b?c=d"
+		if reddit {
+			host = "https://www.reddit.com/r/x/comments/abc/t/"
+		}
+		u, err := url.Parse(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		maxChars = max(0, maxChars%200000)
+		doc := Document{URL: u, ContentType: fuzzMediaTypes[int(kind)%len(fuzzMediaTypes)], Body: []byte(body)}
+		res, err := Extract(context.Background(), doc, Options{OnlyMainContent: onlyMain, RemoveBase64Images: true, MaxChars: maxChars})
+		if err != nil {
+			code, _ := rcerr.CodeOf(err)
+			if code == rcerr.CodeExtractFailed && strings.Contains(err.Error(), "panicked") {
+				t.Fatalf("Extract panicked on %q (%s): %v", doc.ContentType, u, err)
+			}
+			if code != rcerr.CodeUnsupportedFormat && code != rcerr.CodeExtractFailed {
+				t.Fatalf("Extract error code %q, want UNSUPPORTED_FORMAT or EXTRACT_FAILED: %v", code, err)
+			}
+			return
+		}
+		if maxChars > 0 && (utf8.RuneCountInString(res.Markdown) > maxChars || utf8.RuneCountInString(res.HTML) > maxChars) {
+			t.Fatalf("Markdown %d / HTML %d runes exceed MaxChars %d", utf8.RuneCountInString(res.Markdown), utf8.RuneCountInString(res.HTML), maxChars)
+		}
+		for _, list := range [][]string{res.Links, res.Images} {
+			for _, l := range list {
+				if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
+					t.Fatalf("link or image %q is not an absolute http(s) URL", l)
+				}
+			}
+		}
+		if r := res.Metadata.MainContentRatio; r < 0 || r > 1 {
+			t.Fatalf("MainContentRatio = %v, want 0 to 1", r)
+		}
+	})
+}

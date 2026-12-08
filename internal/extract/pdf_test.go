@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // buildTestPDF returns a one-page PDF whose content stream shows text in Helvetica.
@@ -189,4 +190,21 @@ func TestExtractPDFGoRefusesOversizedBody(t *testing.T) {
 	if !strings.HasPrefix(res.Metadata.Warning, "pure-Go PDF extraction failed:") || !strings.Contains(res.Metadata.Warning, "limit") {
 		t.Fatalf("Warning = %q, want an oversized-body warning", res.Metadata.Warning)
 	}
+}
+
+// FuzzExtractPDFGo feeds arbitrary bytes to the pure-Go PDF reader that is used when pdftotext is missing. The
+// reader is third-party code that panics on some inputs: extractPDFGo must turn every panic into an error and return
+// within its timeout.
+func FuzzExtractPDFGo(f *testing.F) {
+	f.Add([]byte("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n" +
+		"3 0 obj<</Type/Page/Parent 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"))
+	f.Add([]byte("%PDF-1.7\n"))
+	f.Add([]byte("not a pdf"))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		start := time.Now()
+		_, _, _ = extractPDFGo(context.Background(), body, 3)
+		if elapsed := time.Since(start); elapsed > pdfTextTimeout+2*time.Second {
+			t.Fatalf("extractPDFGo took %v, want at most the %v timeout", elapsed, pdfTextTimeout)
+		}
+	})
 }
