@@ -877,3 +877,51 @@ func TestScrapeRateLimited(t *testing.T) {
 		})
 	}
 }
+
+// TestScrapeThinContent checks that an HTML page with less than thinContentChars of Markdown is flagged, and that long
+// pages, non-HTML bodies, pages narrowed by the caller's selectors and pages marked as blocked are not.
+func TestScrapeThinContent(t *testing.T) {
+	t.Parallel()
+
+	long := `<html><head><title>Long</title></head><body><p>` + strings.Repeat("A real paragraph of text. ", 20) + `</p></body></html>`
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+		req         Request
+		wantThin    bool
+	}{
+		{name: "short html page", contentType: "text/html", body: `<html><body><p>Please wait...</p></body></html>`, wantThin: true},
+		{name: "empty html page", contentType: "text/html", body: `<html><body></body></html>`, wantThin: true},
+		{name: "long html page", contentType: "text/html", body: long},
+		{name: "short json", contentType: "application/json", body: `{"ok":true}`},
+		{name: "short plain text", contentType: "text/plain", body: "pong"},
+		{name: "includeTags narrow the page", contentType: "text/html", body: long, req: Request{IncludeTags: []string{"title"}}},
+		{
+			name: "throttle page returned by a forced http request is blocked, not thin", contentType: "text/html",
+			body: throttlePage, req: Request{Render: RenderHTTP},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tt.contentType)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+			p := newRoutingPipeline(t, srv, Options{})
+
+			req := tt.req
+			req.URL = "http://ok.test/thin"
+			res, err := p.Scrape(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			if res.Metadata.ThinContent != tt.wantThin {
+				t.Fatalf("ThinContent = %t, want %t (originalChars %d)", res.Metadata.ThinContent, tt.wantThin, res.Metadata.OriginalChars)
+			}
+		})
+	}
+}

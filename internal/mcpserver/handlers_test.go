@@ -319,7 +319,7 @@ func TestScrapeScreenshotAndRequestedEmptyFields(t *testing.T) {
 	}
 	text := textOf(t, result)
 	requireMinified(t, text)
-	want := `{"success":true,"screenshot":"data:image/png;base64,iVBORw0KGgo=","links":[],"images":[],"html":"","metadata":{"title":"","description":"","language":"","sourceURL":"","url":"","statusCode":0,"contentType":"","engine":"","escalated":false,"escalatedReason":"","blocked":false,"blockReason":"","mainContentFallback":false,"mainContentRatio":0,"truncated":false,"originalChars":0,"elapsedMs":0,"warning":""}}`
+	want := `{"success":true,"screenshot":"data:image/png;base64,iVBORw0KGgo=","links":[],"images":[],"html":"","metadata":{"title":"","description":"","language":"","sourceURL":"","url":"","statusCode":0,"contentType":"","engine":"","escalated":false,"escalatedReason":"","blocked":false,"blockReason":"","mainContentFallback":false,"mainContentRatio":0,"truncated":false,"originalChars":0,"thinContent":false,"elapsedMs":0,"warning":""}}`
 	var got, wantValue any
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("text is not JSON: %v", err)

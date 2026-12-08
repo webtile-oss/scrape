@@ -294,6 +294,7 @@ One `Scrape` call does, in order:
 Option conflicts and honesty rules (decided after the wave-2 review):
 - `render: "http"` combined with `waitFor > 0`, `mobile` or a `screenshot` format is `INVALID_REQUEST` (the options contradict each other; a screenshot is never silently dropped).
 - `skipTlsVerification` cannot be honoured by the browser: a request that must use the browser (forced render, `waitFor`, `mobile`, `screenshot`) is `INVALID_REQUEST`; an automatic escalation falls back to the Tier 1 content with a warning that browser rendering was skipped for that reason.
+- `metadata.thinContent` is set for an HTML page whose Markdown (before the `maxChars` cut) has fewer than 200 characters, unless `includeTags`/`excludeTags` narrowed it or it is marked `blocked`: such a result is often an error, login, consent or wait page, so the caller is told to check it instead of taking it for the page. It adds no warning, because short pages also exist by design.
 - Whenever the content that is returned is a challenge page (forced `http`, no browser available, or the `skipTlsVerification` fallback) the result carries `metadata.blocked = true`, `blockReason` (vendor) and a warning; it is never presented as a clean scrape.
 - The escalation counter counts every browser render that was attempted, once per execution (coalesced callers do not multiply it), including one that ends in `CHALLENGE_BLOCKED` and one whose callers all left.
 - Per-caller results share the `Links`/`Images` slices of the coalesced `Result`; consumers must treat results as read-only.

@@ -107,9 +107,12 @@ type Metadata struct {
 	MainContentRatio    float64 `json:"mainContentRatio"`
 	Truncated           bool    `json:"truncated"`
 	OriginalChars       int     `json:"originalChars"`
-	ElapsedMs           int64   `json:"elapsedMs"`
-	Warning             string  `json:"warning"`
-	PageCount           int     `json:"pageCount,omitempty"`
+	// ThinContent reports an HTML page whose Markdown is shorter than thinContentChars: an error page, a login or
+	// consent wall, or an interstitial look like this, so the caller must not take it for the page without checking.
+	ThinContent bool   `json:"thinContent"`
+	ElapsedMs   int64  `json:"elapsedMs"`
+	Warning     string `json:"warning"`
+	PageCount   int    `json:"pageCount,omitempty"`
 }
 
 // Result holds the requested output fields. Fields that were not requested stay empty.

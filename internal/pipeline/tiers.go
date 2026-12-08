@@ -320,10 +320,27 @@ func (p *Pipeline) finish(ctx context.Context, j job, pg page, slot *scheduler.S
 	}
 
 	res := shape(j.formats, ex, metadata(j.target, pg, ex, j.formats))
+	res.Metadata.ThinContent = isThinPage(j, pg, ex)
 	if j.formats[FormatScreenshot] && len(pg.screenshot) > 0 {
 		res.Screenshot = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pg.screenshot)
 	}
 	return res, nil
+}
+
+// thinContentChars is the Markdown length below which an HTML page is flagged as thin.
+const thinContentChars = 200
+
+// isThinPage reports whether the extracted page is an HTML document with less than thinContentChars of Markdown that
+// is not already marked as a challenge or rate-limited page. A page narrowed by includeTags or excludeTags is never
+// thin: the caller asked for a part of it.
+func isThinPage(j job, pg page, ex *extract.Result) bool {
+	if pg.blocked || len(j.req.IncludeTags) > 0 || len(j.req.ExcludeTags) > 0 {
+		return false
+	}
+	media, _, _ := strings.Cut(pg.docType, ";")
+	media = strings.ToLower(strings.TrimSpace(media))
+	isHTML := media == "" || media == "text/html" || media == "application/xhtml+xml"
+	return isHTML && ex.Metadata.OriginalChars < thinContentChars
 }
 
 // admitExtract waits for the extraction budget of a body of n bytes and returns the release that gives it back. The
