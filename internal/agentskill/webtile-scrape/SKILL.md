@@ -69,6 +69,8 @@ It reads the sitemap and the links on the start page, and prints one URL per lin
 ## Read the result
 
 - `metadata.blocked` is true: the page is a bot check or a block page, not the content. `metadata.blockReason` names the vendor.
+- `metadata.httpError` is true: the site answered with an HTTP 4xx or 5xx status (`metadata.statusCode` and `metadata.warning` say which).
+- `metadata.thinContent` is true: the HTML page returned very little prose text, which often means an error page, login wall or interstitial; inspect it before using it.
 - `metadata.truncated` is true: the text was cut at `maxChars`. Ask for more, or narrow the page with `includeTags`.
 - `metadata.mainContentFallback` is true: no main article was found, so the whole page was kept.
 - `metadata.warning` is not empty: read it, it explains what was unusual.
@@ -78,6 +80,7 @@ A failed scrape returns `"success": false` with a `code` and an `error` message.
 | Code | What to do |
 | --- | --- |
 | `CHALLENGE_BLOCKED` | The site kept showing a bot check, even in the browser. Tell the user. Retrying right away rarely helps. |
+| `RATE_LIMITED` | The site refused the request as too frequent. Wait for the retry time in the message before trying again, or lower `--max-per-host`. |
 | `UPSTREAM_TIMEOUT` | Try once more with a longer timeout (`"timeoutMs"`, `--timeout-ms`). |
 | `FETCH_FAILED` | Network, DNS or TLS error. Check the URL. |
 | `BROWSER_UNAVAILABLE` | No Chrome or Chromium is installed. Run `webtile-scrape doctor`. Plain pages still work with `"render": "http"` (`--render http`). |

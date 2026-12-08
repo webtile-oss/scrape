@@ -58,7 +58,7 @@ Installer options: `VERSION`, `INSTALL_DIR` and `NO_SETUP=1` change the defaults
 webtile-scrape setup
 ```
 
-Setup registers the `webtile-scrape` MCP server at user scope in Claude Code, Codex CLI, Grok Build, Pi and opencode. When `grok` is not installed, it writes Cursor's `~/.cursor/mcp.json` instead. Run it again at any time. `--harness claude,codex` limits it to some agents, `--dry-run` prints the plan only, `--yes` skips the question and `--undo` removes what it added.
+Setup registers the `webtile-scrape` MCP server at user scope in Claude Code, Codex CLI, Grok Build, Pi and opencode, and installs the `webtile-scrape` agent skill (`SKILL.md`) so agents know how to call it. When `grok` is not installed, it writes Cursor's `~/.cursor/mcp.json` instead. Run it again at any time. `--harness claude,codex` limits it to some agents, `--skill project` writes the skill into the current folder (`--skill off` skips it), `--dry-run` prints the plan only, `--yes` skips the question and `--undo` removes what it added.
 
 <details>
 <summary>Register by hand</summary>
@@ -119,7 +119,7 @@ Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0`
 
 | Workload | Result |
 | --- | --- |
-| Binary size, stripped, `CGO_ENABLED=0` | 20.7 MB (bench) |
+| Binary size, stripped, `CGO_ENABLED=0` | 22.1 MB |
 | MCP stdio start to `initialize`, `mcp --standalone`, 15 runs | 4.9 ms median, 5.7 ms max (bench) |
 | Idle, before the browser is first used | 24–26 MiB RSS, or 12–14 MiB by cgroup accounting (bench) |
 | Idle one minute after a storm of 160 pages of 2 and 14 MiB (355 MiB peak) | about 50 MiB, browser shut down |

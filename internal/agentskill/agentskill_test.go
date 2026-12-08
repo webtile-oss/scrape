@@ -143,8 +143,8 @@ func TestRenderNamesACommandOutsidePath(t *testing.T) {
 var knownCodes = []rcerr.Code{
 	rcerr.CodeInvalidURL, rcerr.CodeUnsupportedFormat, rcerr.CodeUnauthorized, rcerr.CodeSSRFBlocked,
 	rcerr.CodeBodyTooLarge, rcerr.CodeQueueTimeout, rcerr.CodeMemoryPressure, rcerr.CodeChallengeBlocked,
-	rcerr.CodeBrowserUnavailable, rcerr.CodeEgressUnavailable, rcerr.CodeUpstreamTimeout, rcerr.CodeFetchFailed,
-	rcerr.CodeInvalidRequest, rcerr.CodeExtractFailed, rcerr.CodeInternal,
+	rcerr.CodeRateLimited, rcerr.CodeBrowserUnavailable, rcerr.CodeEgressUnavailable, rcerr.CodeUpstreamTimeout,
+	rcerr.CodeFetchFailed, rcerr.CodeInvalidRequest, rcerr.CodeExtractFailed, rcerr.CodeInternal,
 }
 
 func TestSkillNamesOnlyRealErrorCodes(t *testing.T) {
