@@ -1438,3 +1438,76 @@ func TestIntegrationSubresourceFetchFailedOnDocumentHostDoesNotFailRender(t *tes
 		t.Fatalf("HTML lacks committed body: %q", res.HTML)
 	}
 }
+
+// TestIntegrationSettleFollowsLateNavigation checks a bot check that solves itself and then navigates to the real page:
+// the interstitial waits 1 s for its check request, then navigates, and the real page sends its head at once and its
+// body 4.5 s later, past the first settle cap. The render must return the real page, never the interstitial or a
+// document without a body.
+func TestIntegrationSettleFollowsLateNavigation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, `<html><head><title>Checking</title></head><body><p>One moment.</p>`+
+				`<script>fetch("/solve").then(() => { location.href = "/real"; });</script></body></html>`)
+		case "/solve":
+			time.Sleep(time.Second)
+			_, _ = io.WriteString(w, "ok")
+		case "/real":
+			// The head arrives first and the body much later, so a capture during the wait has no body.
+			_, _ = io.WriteString(w, `<html><head><title>Real</title></head>`)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(4500 * time.Millisecond)
+			_, _ = io.WriteString(w, `<body><p>the real question page</p></body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res := renderOK(t, p, RenderRequest{URL: srv.URL + "/", Timeout: 60 * time.Second})
+	if !strings.Contains(res.HTML, "the real question page") {
+		t.Fatalf("HTML lacks the page that the late navigation loaded: %q", res.HTML)
+	}
+}
+
+// TestIntegrationRenderWithoutBodyIsNotSuccess checks the case that returned an empty success before: an interstitial
+// navigates to the real page, whose head arrives and whose body never does. Once the settle time is spent the render is
+// UPSTREAM_TIMEOUT, not a successful render of a document without a body.
+func TestIntegrationRenderWithoutBodyIsNotSuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/":
+			_, _ = io.WriteString(w, `<html><head><title>Checking</title></head><body><p>One moment.</p>`+
+				`<script>fetch("/solve").then(() => { location.href = "/stuck"; });</script></body></html>`)
+		case "/solve":
+			time.Sleep(time.Second)
+			_, _ = io.WriteString(w, "ok")
+		case "/stuck":
+			_, _ = io.WriteString(w, `<html><head><title>Stuck</title>`)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := newIntegrationPool(t, pageDialer(), time.Hour, t.TempDir())
+
+	res, err := p.Render(context.Background(), RenderRequest{URL: srv.URL + "/", Timeout: 40 * time.Second})
+	if code, _ := rcerr.CodeOf(err); code != rcerr.CodeUpstreamTimeout {
+		html := ""
+		if res != nil {
+			html = res.HTML
+		}
+		t.Fatalf("Render() error = %v, HTML %q; want UPSTREAM_TIMEOUT", err, html)
+	}
+}

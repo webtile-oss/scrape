@@ -31,6 +31,10 @@ const (
 	settleStable = 500 * time.Millisecond
 	// settleCap bounds the settle phase. The render deadline bounds it too.
 	settleCap = 5 * time.Second
+	// settleExtensions is how many times the settle cap restarts when it runs out while the main frame is still parsing
+	// its document, or after the main frame committed a new document. A bot check that solves itself and then navigates
+	// to the real page needs this; three caps in a row bound the settle phase to 15 s.
+	settleExtensions = 2
 	// cleanupTimeout bounds the CDP cleanup of a tab whose context is still open when the render ends. It matches
 	// chromedp's own bound for closing a target.
 	cleanupTimeout = 5 * time.Second
@@ -261,8 +265,21 @@ func (b *chromeBrowser) captureHTML(tabCtx context.Context) (string, bool, error
 	return text, truncated, err
 }
 
-// bodyTextLengthScript returns the text length of the body, which the settle phase watches for changes.
-const bodyTextLengthScript = `document.body ? document.body.textContent.length : 0`
+// bodyTextLengthScript returns the text length of the body, which the settle phase watches for changes, or -1 while the
+// document is still being parsed (readyState "loading"), which is never settled.
+const bodyTextLengthScript = `document.readyState === "loading" ? -1 : (document.body ? document.body.textContent.length : 0)`
+
+// documentStateScript returns whether the document has a body and whether it is still being parsed.
+const documentStateScript = `({hasBody: !!document.body, loading: document.readyState === "loading"})`
+
+// documentState is the result of documentStateScript.
+type documentState struct {
+	HasBody bool `json:"hasBody"`
+	Loading bool `json:"loading"`
+}
+
+// stillLoadingWarning is the render warning for a document captured while it was still being parsed.
+const stillLoadingWarning = "the page was still loading when it was captured; content may be missing"
 
 // blockLog records the last proxy refusal per host, so a render can attribute a failed navigation to the SSRF guard.
 // It holds at most blockLogCap hosts, drops a refusal older than blockLogWindow when a new one is recorded, and is
@@ -389,6 +406,9 @@ type tabState struct {
 	docError string
 	// committed is the loader of the document that the main frame committed last. It is empty before the first commit.
 	committed cdp.LoaderID
+	// commits counts the main-frame commits of documents other than about:blank. The settle phase extends its cap when a
+	// new document commits, as after a bot check that navigates to the real page.
+	commits int
 }
 
 // handle is the event callback of the tab. It never blocks: commands that answer a paused request run in their
@@ -403,7 +423,7 @@ func (st *tabState) handle(tabCtx context.Context) func(ev any) {
 				st.mu.Unlock()
 			}
 			if e.Type == network.ResourceTypeDocument && e.Request != nil {
-				st.recordMainDocumentRequest(e.FrameID, e.Request.URL)
+				st.recordMainDocumentRequest(e.RequestID, e.FrameID, e.Request.URL)
 			}
 		case *network.EventLoadingFinished:
 			st.finishRequest(e.RequestID)
@@ -437,14 +457,14 @@ func (st *tabState) handle(tabCtx context.Context) func(ev any) {
 	}
 }
 
-// finishRequest forgets a pending XHR, fetch or script request.
+// finishRequest forgets a pending XHR, fetch, script or main-frame document request.
 func (st *tabState) finishRequest(id network.RequestID) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	delete(st.pending, id)
 }
 
-// pendingCount returns the number of XHR, fetch and script requests still in flight.
+// pendingCount returns the number of XHR, fetch, script and main-frame document requests still in flight.
 func (st *tabState) pendingCount() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -461,12 +481,15 @@ func (st *tabState) setMainFrame(frame cdp.FrameID) {
 // recordMainDocumentRequest stores the host of a document request of frame when frame is the main frame, and taints the
 // render when that request is not on the site of origin. A document request of a sub-frame is ignored. An empty host is
 // not stored.
-func (st *tabState) recordMainDocumentRequest(frame cdp.FrameID, rawURL string) {
+func (st *tabState) recordMainDocumentRequest(id network.RequestID, frame cdp.FrameID, rawURL string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if frame != st.mainFrame {
 		return
 	}
+	// A main-frame navigation in flight is pending work for the settle phase, like an XHR: a page that navigates
+	// itself (a bot check that solved itself, a script redirect) is not settled until the new document has loaded.
+	st.pending[id] = struct{}{}
 	if host := hostOf(rawURL); host != "" {
 		st.docHosts = append(st.docHosts, host)
 	}
@@ -520,8 +543,16 @@ func (st *tabState) recordCommit(frame *cdp.Frame) {
 	}
 	st.committed = frame.LoaderID
 	if frame.URL != aboutBlankURL {
+		st.commits++
 		st.taintIfOffSite(frame.URL)
 	}
+}
+
+// commitCount returns the number of main-frame document commits so far.
+func (st *tabState) commitCount() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.commits
 }
 
 // committedDocument returns the response of the document that the main frame committed last. It returns false when no
@@ -602,6 +633,9 @@ func (st *tabState) continueRequest(tabCtx context.Context, e *fetch.EventReques
 			})
 			return cdpErr(err)
 		case pausedEmptyCSS:
+			// security: the wildcard Access-Control-Allow-Origin is safe here. This response never leaves the headless tab:
+			// it is an empty stylesheet made up in place of the blocked request, with no Access-Control-Allow-Credentials
+			// and no data, so a cross-origin <link crossorigin> load succeeds instead of failing the page's CSS preloader.
 			_, err := cdp.Call(ctx, t, fetch.FulfillRequest, fetch.FulfillRequestParams{
 				RequestID:    e.RequestID,
 				ResponseCode: http.StatusOK,
@@ -829,6 +863,18 @@ func (b *chromeBrowser) Render(ctx context.Context, req RenderRequest) (*RenderR
 		result.StatusCode = int(doc.status)
 		result.ContentType = doc.contentType
 	}
+	state, err := chromedp.Run(tabCtx, chromedp.Evaluate[documentState](documentStateScript))
+	if err != nil {
+		return nil, renderFailure(ctx, b.rootCtx, err, "read document state")
+	}
+	if !state.HasBody {
+		// The main frame had parsed only the head of its document (a navigation that started late, or a parser-blocking
+		// script that never finished): there is no page to return.
+		return nil, rcerr.New(rcerr.CodeUpstreamTimeout, "the page had not loaded its body when the settle time ran out")
+	}
+	if state.Loading {
+		result.Warnings = append(result.Warnings, stillLoadingWarning)
+	}
 	html, truncated, err := b.captureHTML(tabCtx)
 	if err != nil {
 		return nil, renderFailure(ctx, b.rootCtx, err, "capture HTML")
@@ -908,16 +954,20 @@ func (b *chromeBrowser) setupTab(tabCtx context.Context, req RenderRequest, cook
 	return mainFrame, err
 }
 
-// settle waits until no XHR, fetch or script is pending and the body text has stayed the same for settleStable, then
-// waits waitFor more. The settle phase stops after settleCap, and the caller's context ends it earlier.
+// settle waits until no XHR, fetch, script or main-frame navigation is pending, the document is no longer being
+// parsed, and the body text has stayed the same for settleStable, then waits waitFor more. The settle phase stops after
+// settleCap; the cap restarts up to settleExtensions times when the main frame committed a new document during it or
+// is still parsing one. The caller's context ends it earlier.
 func (b *chromeBrowser) settle(tabCtx context.Context, st *tabState, waitFor time.Duration) error {
 	capTimer := time.NewTimer(settleCap)
 	defer capTimer.Stop()
 	poll := time.NewTicker(settlePoll)
 	defer poll.Stop()
 
-	lastLength := -1
+	lastLength := -2
 	stableSince := time.Now()
+	commits := st.commitCount()
+	extensions := 0
 settle:
 	for {
 		length, err := chromedp.Run(tabCtx, chromedp.Evaluate[int](bodyTextLengthScript))
@@ -925,14 +975,23 @@ settle:
 			lastLength = length
 			stableSince = time.Now()
 		}
-		if st.pendingCount() == 0 && time.Since(stableSince) >= settleStable {
+		loading := err == nil && length < 0
+		if !loading && st.pendingCount() == 0 && time.Since(stableSince) >= settleStable {
 			break
 		}
 		select {
 		case <-tabCtx.Done():
 			return tabCtx.Err()
 		case <-capTimer.C:
-			break settle
+			// The cap restarts only for a page that is changing documents: a new main-frame commit, or a document
+			// still being parsed. A page that keeps polling in the background settles at the first cap as before.
+			now := st.commitCount()
+			if extensions == settleExtensions || (now == commits && !loading) {
+				break settle
+			}
+			extensions++
+			commits = now
+			capTimer.Reset(settleCap)
 		case <-poll.C:
 		}
 	}
