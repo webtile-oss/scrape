@@ -100,7 +100,17 @@ func extractHTML(doc Document, opts Options) (*Result, error) {
 		// User selectors removed the body. An empty body keeps the remaining steps well defined.
 		content = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	}
-	if opts.OnlyMainContent {
+	// A Reddit thread is built from the page's post and comment elements instead of readability. includeTags take
+	// precedence: the caller chose the content.
+	var thread *html.Node
+	if opts.OnlyMainContent && len(includes) == 0 {
+		thread = redditThread(root, doc.URL)
+	}
+	switch {
+	case thread != nil:
+		res.Metadata.MainContentRatio = mainContentRatio(visibleRunes(thread), visibleRunes(content))
+		content = thread
+	case opts.OnlyMainContent:
 		article, ok := mainContent(root, doc.URL)
 		if landmark, use := preferMainLandmark(content, article, ok, res.Metadata.Title); use {
 			article, ok = landmark, true

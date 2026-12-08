@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -597,6 +598,127 @@ func TestScrapeRenderedTruncationReachesMetadata(t *testing.T) {
 			}
 			if got := strings.Contains(res.Metadata.Warning, captureWarning); got != tt.truncated {
 				t.Fatalf("Warning = %q, want the capture warning %t", res.Metadata.Warning, tt.truncated)
+			}
+		})
+	}
+}
+
+// redditThreadPath is the thread address that the Reddit tests request on www.reddit.com.
+const redditThreadPath = "/r/examplesub/comments/abc123/is_the_gopher_a_good_mascot/"
+
+// redditScriptCheckPage is the shape of the page Reddit answers a plain HTTP client with: a page titled "Reddit"
+// whose script fills a hidden form and submits it.
+const redditScriptCheckPage = `<!DOCTYPE html><html lang="en"><head><title>Reddit</title>
+<script>document.addEventListener("DOMContentLoaded",function(){document.forms[0].requestSubmit()});</script></head>
+<body><main><div class="logo"></div></main><form hidden method="GET" action="` + redditThreadPath + `">
+<input type="hidden" name="solution" /><input type="hidden" name="js_challenge" value="1"/>
+<input type="hidden" name="jsc_token" value="0123abcd"/></form></body></html>`
+
+// redditCaptchaPage is the shape of Reddit's CAPTCHA page, which a browser can be shown instead of the thread.
+const redditCaptchaPage = `<!DOCTYPE html><html><head><title>Reddit - Prove your humanity</title></head>
+<body><h1>Prove your humanity</h1><p>Complete the challenge below and let us know you are a real person.</p>
+<form method="POST"><div class="g-recaptcha"></div></form></body></html>`
+
+// TestScrapeRedditThread checks a Reddit thread end to end: the script check that plain HTTP receives escalates to
+// the browser, a rendered thread becomes the clean thread article, and a CAPTCHA page from the browser is reported as
+// blocked instead of being returned as the thread.
+func TestScrapeRedditThread(t *testing.T) {
+	t.Parallel()
+
+	thread, err := os.ReadFile("../extract/testdata/reddit/thread.html")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	renderPage := func(body string) func(context.Context, RenderRequest) (*RenderResult, error) {
+		return func(_ context.Context, req RenderRequest) (*RenderResult, error) {
+			return &RenderResult{FinalURL: req.URL, StatusCode: http.StatusOK, ContentType: "text/html; charset=utf-8", HTML: body}, nil
+		}
+	}
+	tests := []struct {
+		name         string
+		req          Request
+		renderer     *fakeRenderer
+		wantCode     rcerr.Code
+		wantEngine   string
+		wantBlocked  bool
+		wantMarkdown []string
+		wantWarning  string
+	}{
+		{
+			name:         "script check escalates and the rendered thread is cleaned",
+			req:          Request{OnlyMainContent: true},
+			renderer:     &fakeRenderer{render: renderPage(string(thread))},
+			wantEngine:   engineBrowser,
+			wantMarkdown: []string{"# Is the gopher a good mascot?", "- **u/lily\\_pad** · 42 points · 2026-03-04", "4 of 7 comments"},
+		},
+		{
+			name:     "captcha page after the browser is blocked",
+			req:      Request{OnlyMainContent: true},
+			renderer: &fakeRenderer{render: renderPage(redditCaptchaPage)},
+			wantCode: rcerr.CodeChallengeBlocked,
+		},
+		{
+			name:     "script check that persists after the browser is blocked",
+			req:      Request{OnlyMainContent: true},
+			renderer: &fakeRenderer{render: renderPage(redditScriptCheckPage)},
+			wantCode: rcerr.CodeChallengeBlocked,
+		},
+		{
+			name:        "forced http returns the script check marked blocked",
+			req:         Request{OnlyMainContent: true, Render: RenderHTTP},
+			wantEngine:  engineHTTP,
+			wantBlocked: true,
+			wantWarning: "challenge page detected (reddit); the content is not the real page",
+		},
+		{
+			name:        "script check without a browser is marked blocked",
+			req:         Request{OnlyMainContent: true},
+			wantEngine:  engineHTTP,
+			wantBlocked: true,
+			wantWarning: "browser escalation recommended (challenge_detected) but no Chromium binary found; challenge page detected (reddit); the content is not the real page",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeHTML(w, http.StatusOK, redditScriptCheckPage)
+			}))
+			t.Cleanup(srv.Close)
+			opts := Options{}
+			if tt.renderer != nil {
+				opts.Renderer = tt.renderer
+			}
+			p := newRoutingPipeline(t, srv, opts)
+
+			req := tt.req
+			req.URL = "http://www.reddit.com" + redditThreadPath
+			res, err := p.Scrape(context.Background(), req)
+			if tt.wantCode != "" {
+				requireCode(t, err, tt.wantCode)
+				return
+			}
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			m := res.Metadata
+			if m.Engine != tt.wantEngine || m.Blocked != tt.wantBlocked {
+				t.Fatalf("engine/blocked = %q/%t, want %q/%t", m.Engine, m.Blocked, tt.wantEngine, tt.wantBlocked)
+			}
+			if tt.wantBlocked && m.BlockReason != "reddit" {
+				t.Fatalf("BlockReason = %q, want reddit", m.BlockReason)
+			}
+			if tt.wantEngine == engineBrowser && (!m.Escalated || m.EscalatedReason != "challenge_detected") {
+				t.Fatalf("escalated/reason = %t/%q, want true/challenge_detected", m.Escalated, m.EscalatedReason)
+			}
+			if m.Warning != tt.wantWarning {
+				t.Fatalf("Warning = %q, want %q", m.Warning, tt.wantWarning)
+			}
+			for _, want := range tt.wantMarkdown {
+				if !strings.Contains(res.Markdown, want) {
+					t.Fatalf("Markdown lacks %q; Markdown:\n%s", want, res.Markdown)
+				}
 			}
 		})
 	}

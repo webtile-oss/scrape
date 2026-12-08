@@ -219,16 +219,17 @@ func (d redirectDialer) DialContext(ctx context.Context, network, _ string) (net
 	return nd.DialContext(ctx, network, d.addr)
 }
 
-// newRoutingPipeline returns a Pipeline whose fetcher reaches srv for the test hostnames. ok.test resolves to a
-// public address, so requests to it succeed through the SSRF guard. private.test resolves to loopback and fails
+// newRoutingPipeline returns a Pipeline whose fetcher reaches srv for the test hostnames. ok.test, intranet and
+// www.reddit.com resolve to a public address, so requests to them succeed through the SSRF guard. private.test resolves to loopback and fails
 // with SSRF_BLOCKED. The opts Fetcher field is replaced.
 func newRoutingPipeline(t *testing.T, srv *httptest.Server, opts Options) *Pipeline {
 	t.Helper()
 	f, err := fetcher.New(fetcher.Options{
 		Resolver: routeResolver{hosts: map[string]netip.Addr{
-			"ok.test":      publicAddr,
-			"private.test": loopbackAddr,
-			"intranet":     publicAddr,
+			"ok.test":        publicAddr,
+			"private.test":   loopbackAddr,
+			"intranet":       publicAddr,
+			"www.reddit.com": publicAddr,
 		}},
 		BaseDialer: redirectDialer{addr: srv.Listener.Addr().String()},
 	})

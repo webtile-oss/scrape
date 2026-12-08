@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<!-- Hand-written fixture with invented text. It follows the element and attribute structure of a Reddit comments
+     page as a browser serializes it (custom shreddit-* elements, open shadow roots flattened), with page controls,
+     promoted posts, keyword search links and a related-posts rail around the thread. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Is the gopher a good mascot? : r/examplesub</title>
+  <meta property="og:title" content="Is the gopher a good mascot?">
+</head>
+<body>
+<shreddit-app>
+  <header>
+    <nav><a href="https://www.reddit.com/">Reddit</a> <a href="https://www.reddit.com/login/">Log In</a></nav>
+  </header>
+  <div class="grid-container">
+    <main id="main-content">
+      <shreddit-post permalink="/r/examplesub/comments/abc123/is_the_gopher_a_good_mascot/"
+          content-href="https://www.reddit.com/r/examplesub/comments/abc123/is_the_gopher_a_good_mascot/"
+          view-context="CommentsPage" comment-count="7" created-timestamp="2026-03-04T05:06:07.000000+0000"
+          id="t3_abc123" post-title="Is the gopher a good mascot?" post-type="text" score="128"
+          subreddit-prefixed-name="r/examplesub" author="pond_keeper">
+        <div slot="credit-bar"><a href="https://www.reddit.com/r/examplesub/">r/examplesub</a> 3mo ago
+          <a href="https://www.reddit.com/user/pond_keeper/">pond_keeper</a></div>
+        <button>Award this post</button>
+        <button>Report</button>
+        <h1 slot="title" id="post-title-t3_abc123">Is the gopher a good mascot?</h1>
+        <shreddit-post-text-body slot="text-body" post-id="t3_abc123">
+          <div data-webtile-scrape-shadow=""><slot name="text-body"></slot></div>
+          <div class="text-neutral-content" slot="text-body">
+            <div id="t3_abc123-post-rtjson-content" class="md max-h-[253px] overflow-hidden" property="schema:articleBody">
+              <p>Our club is choosing a mascot and the gopher keeps coming up.</p>
+              <p>Is it friendly enough for a <a href="https://www.reddit.com/search/?q=pond%20club&amp;cId=1111&amp;iId=2222">pond club</a> poster?</p>
+            </div>
+          </div>
+        </shreddit-post-text-body>
+        <div slot="action-row">
+          <button aria-label="Upvote">Upvote</button><span>128</span><button aria-label="Downvote">Downvote</button>
+          <a href="#comments">Go to comments</a>
+          <button>Share</button>
+        </div>
+      </shreddit-post>
+
+      <shreddit-comments-page-ad>
+        <div>Promoted</div><a href="https://ads.example/landing">Pond Supplies Co</a>
+        <p>Everything for your pond. Shop Now</p>
+      </shreddit-comments-page-ad>
+
+      <shreddit-comment-tree id="comment-tree">
+        <shreddit-comment author="lily_pad" depth="0" score="42" created="2026-03-04T06:00:00.000000+0000"
+            thingid="t1_c1" permalink="/r/examplesub/comments/abc123/comment/c1/">
+          <details role="article" open="">
+            <summary><div slot="commentMeta"><a href="https://www.reddit.com/user/lily_pad/">lily_pad</a> · 3mo ago</div></summary>
+            <div slot="comment" id="t1_c1-comment-rtjson-content">
+              <div class="md"><p>Yes, the gopher is perfect. It is cheerful and easy to draw.</p></div>
+            </div>
+            <div class="comment-action-row"><button>Reply</button><button>Award</button><button>Share</button></div>
+            <shreddit-comment author="reed_bed" depth="1" score="1" created="2026-03-04T07:00:00.000000+0000"
+                thingid="t1_c2" permalink="/r/examplesub/comments/abc123/comment/c2/">
+              <div slot="comment"><p>Agreed, and children like it.</p></div>
+              <shreddit-comment author="[deleted]" depth="2" score="-3" created="2026-03-05T08:00:00.000000+0000"
+                  thingid="t1_c3">
+                <div slot="commentMeta">[deleted]</div>
+              </shreddit-comment>
+            </shreddit-comment>
+          </details>
+        </shreddit-comment>
+        <shreddit-comment author="tadpole_9" depth="0" score="17" created="2026-03-06T09:00:00.000000+0000"
+            thingid="t1_c4" permalink="/r/examplesub/comments/abc123/comment/c4/">
+          <div slot="comment">
+            <p>A heron would look more serious.</p>
+            <pre><code>mascot := "heron"</code></pre>
+          </div>
+          <faceplate-partial loading="action"><button>1 more reply</button></faceplate-partial>
+        </shreddit-comment>
+      </shreddit-comment-tree>
+    </main>
+    <aside id="right-sidebar-container">
+      <reddit-pdp-right-rail-post>
+        <a href="https://www.reddit.com/r/examplesub/comments/zzz999/best_frog_names/">Best frog names for a pond club</a>
+      </reddit-pdp-right-rail-post>
+      <reddit-pdp-right-rail-post>
+        <a href="https://www.reddit.com/r/examplesub/comments/yyy888/newt_or_salamander/">Newt or salamander?</a>
+      </reddit-pdp-right-rail-post>
+      <shreddit-sidebar-ad><a href="https://ads.example/other">Garden hoses on sale</a></shreddit-sidebar-ad>
+    </aside>
+  </div>
+</shreddit-app>
+</body>
+</html>
