@@ -257,7 +257,7 @@ func (p *Pipeline) finish(ctx context.Context, j job, pg page, slot *scheduler.S
 		return nil, err
 	}
 
-	res := shape(j.formats, ex, metadata(j.target, pg, ex))
+	res := shape(j.formats, ex, metadata(j.target, pg, ex, j.formats))
 	if j.formats[FormatScreenshot] && len(pg.screenshot) > 0 {
 		res.Screenshot = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pg.screenshot)
 	}
@@ -308,7 +308,10 @@ func joinWarnings(warnings ...string) string {
 }
 
 // metadata fills the envelope fields for a completed scrape of pg.
-func metadata(target *url.URL, pg page, ex *extract.Result) Metadata {
+//
+// Truncated reports a cut that the caller can see: a browser capture cut at the body size cap, or a cut of a
+// requested Markdown or HTML field. A cut of a field that was not requested is left out.
+func metadata(target *url.URL, pg page, ex *extract.Result, formats map[string]bool) Metadata {
 	return Metadata{
 		Title:               ex.Metadata.Title,
 		Description:         ex.Metadata.Description,
@@ -324,7 +327,7 @@ func metadata(target *url.URL, pg page, ex *extract.Result) Metadata {
 		BlockReason:         pg.blockReason,
 		MainContentFallback: ex.Metadata.MainContentFallback,
 		MainContentRatio:    ex.Metadata.MainContentRatio,
-		Truncated:           ex.Metadata.Truncated || pg.truncated,
+		Truncated:           pg.truncated || (formats[FormatMarkdown] && ex.Metadata.MarkdownTruncated) || (formats[FormatHTML] && ex.Metadata.HTMLTruncated),
 		OriginalChars:       ex.Metadata.OriginalChars,
 		Warning:             joinWarnings(pg.warning, ex.Metadata.Warning),
 		PageCount:           ex.Metadata.PageCount,

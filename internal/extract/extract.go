@@ -67,6 +67,11 @@ type Metadata struct {
 	MainContentRatio float64
 	// Truncated reports that Markdown or HTML was cut to Options.MaxChars.
 	Truncated bool
+	// MarkdownTruncated reports that Markdown was cut to Options.MaxChars.
+	MarkdownTruncated bool
+	// HTMLTruncated reports that HTML was cut to Options.MaxChars. The processed HTML is often far longer than the
+	// Markdown, so it can be cut while the Markdown is whole.
+	HTMLTruncated bool
 	// OriginalChars is the rune count of Markdown before truncation.
 	OriginalChars int
 	// PageCount is the page count of the PDF document when it is known.
@@ -181,10 +186,9 @@ func truncate(res *Result, maxChars int) {
 	if maxChars <= 0 {
 		return
 	}
-	var markdownCut, htmlCut bool
-	res.Markdown, markdownCut = truncateRunes(res.Markdown, maxChars)
-	res.HTML, htmlCut = truncateRunes(res.HTML, maxChars)
-	res.Metadata.Truncated = markdownCut || htmlCut
+	res.Markdown, res.Metadata.MarkdownTruncated = truncateRunes(res.Markdown, maxChars)
+	res.HTML, res.Metadata.HTMLTruncated = truncateRunes(res.HTML, maxChars)
+	res.Metadata.Truncated = res.Metadata.MarkdownTruncated || res.Metadata.HTMLTruncated
 }
 
 // truncateRunes returns the first maxRunes runes of s and reports whether s was longer.

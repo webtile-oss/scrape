@@ -601,3 +601,49 @@ func TestScrapeRenderedTruncationReachesMetadata(t *testing.T) {
 		})
 	}
 }
+
+// TestScrapeTruncatedFollowsRequestedFormats checks that Metadata.Truncated reports a cut of a field the caller asked
+// for, and not a cut of the processed HTML when only Markdown was requested. The page's HTML is much longer than its
+// Markdown, so a limit between the two lengths cuts the HTML alone.
+func TestScrapeTruncatedFollowsRequestedFormats(t *testing.T) {
+	t.Parallel()
+
+	page := "<!DOCTYPE html><html><head><title>Words</title></head><body><p>" +
+		strings.Repeat(`<span title="`+strings.Repeat("t", 80)+`">word</span> `, 100) + "</p></body></html>"
+	tests := []struct {
+		name          string
+		formats       []string
+		maxChars      int
+		wantTruncated bool
+	}{
+		{name: "markdown under the limit while the html is cut", formats: []string{FormatMarkdown}, maxChars: 2000, wantTruncated: false},
+		{name: "html requested and cut", formats: []string{FormatHTML}, maxChars: 2000, wantTruncated: true},
+		{name: "both requested and only the html cut", formats: []string{FormatMarkdown, FormatHTML}, maxChars: 2000, wantTruncated: true},
+		{name: "markdown cut", formats: []string{FormatMarkdown}, maxChars: 100, wantTruncated: true},
+		{name: "links only", formats: []string{FormatLinks}, maxChars: 100, wantTruncated: false},
+		{name: "nothing cut", formats: []string{FormatMarkdown, FormatHTML}, maxChars: 100000, wantTruncated: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeHTML(w, http.StatusOK, page)
+			}))
+			t.Cleanup(srv.Close)
+			p := newRoutingPipeline(t, srv, Options{})
+
+			res, err := p.Scrape(context.Background(), Request{URL: "http://ok.test/words", Formats: tt.formats, MaxChars: tt.maxChars})
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			if res.Metadata.Truncated != tt.wantTruncated {
+				t.Fatalf("Truncated = %t, want %t (markdown %d runes, html %d runes)", res.Metadata.Truncated, tt.wantTruncated,
+					len([]rune(res.Markdown)), len([]rune(res.HTML)))
+			}
+			if want := len([]rune(strings.Repeat("word ", 100))) - 1; res.Metadata.OriginalChars != want {
+				t.Fatalf("OriginalChars = %d, want %d", res.Metadata.OriginalChars, want)
+			}
+		})
+	}
+}
