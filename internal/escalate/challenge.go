@@ -10,8 +10,10 @@ const challengeScanLimit = 256 << 10
 
 // DetectChallenge reports whether a response is a WAF or CAPTCHA challenge page.
 //
-// Strong markers (the cf-mitigated header and the exact "Just a moment..." title) match at any status from 200 to 599. Vendor markers (DataDome,
-// PerimeterX, Akamai, and the Cloudflare challenge-platform path) match only at statuses 403, 429, and 503.
+// Strong markers match at any status from 200 to 599: the cf-mitigated header and the exact "Just a moment..." title
+// (Cloudflare), and Reddit's two interstitials, its script check (title exactly "Reddit" and a form with the
+// js_challenge and jsc_token fields) and its CAPTCHA page (title exactly "Reddit - Prove your humanity"). Vendor markers
+// (DataDome, PerimeterX, Akamai, and the Cloudflare challenge-platform path) match only at statuses 403, 429, and 503.
 // Only the first 256 KiB of body is scanned. vendor is empty when blocked is false.
 func DetectChallenge(status int, header http.Header, body string) (blocked bool, vendor string) {
 	if status < 200 || status > 599 {
@@ -21,8 +23,12 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 	if len(scanned) > challengeScanLimit {
 		scanned = scanned[:challengeScanLimit]
 	}
-	if headerEqualFold(header, "cf-mitigated", "challenge") || hasJustAMomentTitle(scanned) {
+	title, hasTitle := firstTitle(scanned)
+	if headerEqualFold(header, "cf-mitigated", "challenge") || (hasTitle && title == "Just a moment...") {
 		return true, "cloudflare"
+	}
+	if hasTitle && isRedditChallenge(title, scanned) {
+		return true, "reddit"
 	}
 
 	switch status {
@@ -44,22 +50,36 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 	return false, ""
 }
 
-// hasJustAMomentTitle reports whether the first <title> element of s has exactly the text "Just a moment...".
-func hasJustAMomentTitle(s string) bool {
+// isRedditChallenge reports whether a page with the given first title is one of Reddit's challenge interstitials:
+// the script check, titled "Reddit" with a form that carries the js_challenge and jsc_token fields, or the CAPTCHA
+// page titled "Reddit - Prove your humanity". A thread page is titled after the post and never matches.
+func isRedditChallenge(title, body string) bool {
+	switch title {
+	case "Reddit - Prove your humanity":
+		return true
+	case "Reddit":
+		return containsFoldASCII(body, `name="js_challenge"`) && containsFoldASCII(body, `name="jsc_token"`)
+	}
+	return false
+}
+
+// firstTitle returns the trimmed text of the first <title> element of s and true, or false when s has no complete
+// <title> element.
+func firstTitle(s string) (string, bool) {
 	start := indexFoldASCII(s, "<title", 0)
 	if start < 0 {
-		return false
+		return "", false
 	}
 	openEnd := strings.IndexByte(s[start:], '>')
 	if openEnd < 0 {
-		return false
+		return "", false
 	}
 	textStart := start + openEnd + 1
 	textEnd := indexFoldASCII(s, "</title", textStart)
 	if textEnd < 0 {
-		return false
+		return "", false
 	}
-	return strings.TrimSpace(s[textStart:textEnd]) == "Just a moment..."
+	return strings.TrimSpace(s[textStart:textEnd]), true
 }
 
 // headerEqualFold reports whether header has key (case-insensitive) with a value equal to value (case-insensitive).

@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+// redditScriptCheck is the shape of Reddit's script check interstitial: a page titled "Reddit" whose script fills a
+// hidden form with a solution and submits it.
+const redditScriptCheck = `<!DOCTYPE html><html lang="en"><head><title>Reddit</title>
+<script>document.addEventListener("DOMContentLoaded",function(){document.forms[0].requestSubmit()});</script></head>
+<body><main><div class="logo"><svg viewBox="0 0 1 1"></svg></div></main>
+<form hidden method="GET" action="/r/examplesub/comments/abc123/thread/">
+<input type="hidden" name="solution" /><input type="hidden" name="js_challenge" value="1"/>
+<input type="hidden" name="jsc_token" value="0123abcd"/></form></body></html>`
+
+// redditCaptchaPage is the shape of Reddit's CAPTCHA page.
+const redditCaptchaPage = `<!DOCTYPE html><html><head><title>Reddit - Prove your humanity</title>
+<script src="https://www.google.com/recaptcha/api.js"></script></head>
+<body><h1>Prove your humanity</h1><p>Complete the challenge below and let us know you are a real person.</p>
+<form method="POST"><div class="g-recaptcha"></div><textarea name="g-recaptcha-response"></textarea></form></body></html>`
+
 func TestDetectChallenge(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -92,6 +107,37 @@ func TestDetectChallenge(t *testing.T) {
 			name:        "just a moment text outside title is not a challenge",
 			status:      200,
 			body:        `<p>Just a moment...</p>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "reddit script check on 200",
+			status:      200,
+			body:        redditScriptCheck,
+			wantBlocked: true, wantVendor: "reddit",
+		},
+		{
+			name:        "reddit captcha page on 200",
+			status:      200,
+			body:        redditCaptchaPage,
+			wantBlocked: true, wantVendor: "reddit",
+		},
+		{
+			name:        "reddit title without the script check form is not a challenge",
+			status:      200,
+			body:        `<html><head><title>Reddit</title></head><body><p>The front page of the internet.</p></body></html>`,
+			wantBlocked: false,
+		},
+		{
+			name:   "thread that quotes the script check form is not a challenge",
+			status: 200,
+			body: `<html><head><title>What is jsc_token? : r/webdev</title></head><body><pre>&lt;input name="js_challenge"&gt;` +
+				`&lt;input name="jsc_token"&gt;</pre></body></html>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "thread titled prove your humanity is not a challenge",
+			status:      200,
+			body:        `<html><head><title>Prove your humanity : r/CasualConversation</title></head><body><p>A story.</p></body></html>`,
 			wantBlocked: false,
 		},
 		{

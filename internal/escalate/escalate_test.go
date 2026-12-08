@@ -114,6 +114,11 @@ func TestClassify(t *testing.T) {
 			want: UseBrowser, tag: "challenge_detected",
 		},
 		{
+			name: "reddit script check on 200",
+			in:   Input{StatusCode: 200, ContentType: "text/html", Body: redditScriptCheck},
+			want: UseBrowser, tag: "challenge_detected",
+		},
+		{
 			name: "challenge beats meta refresh",
 			in:   Input{StatusCode: 200, Body: `<meta http-equiv="refresh" content="0;url=/x"><title>Just a moment...</title>`},
 			want: UseBrowser, tag: "challenge_detected",
