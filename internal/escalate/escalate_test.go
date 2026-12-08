@@ -15,7 +15,7 @@ func bigScript(n int) string {
 }
 
 // waitInterstitial is the shape of a bot-check interstitial that a script replaces: the only body text is a wait
-// message, next to a configuration block and first-party scripts.
+// message, next to a configuration block and non-analytics scripts.
 const waitInterstitial = `<!DOCTYPE html><html lang="en"><head><link rel="icon" href="data:;base64,=" />
 <script id="waf-config" type="application/json">{"client":"waf","sdk":"https://static.example/sdk.js"}</script>
 <script src="https://static.example/sdk/browser.js" crossorigin="anonymous"></script></head>
@@ -124,6 +124,96 @@ func TestClassify(t *testing.T) {
 		{
 			name: "wait interstitial with an external script",
 			in:   Input{StatusCode: 200, ContentType: "text/html", Body: waitInterstitial},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait interstitial with inline script only",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Please wait...</p><script>document.cookie="ok=1";location.reload();</script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait message with only json-ld script stays static",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Please wait...</p><script type="application/ld+json">{"@type":"WebPage"}</script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "wait interstitial with nbsp entity",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Please&nbsp;wait...</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait interstitial with inline comment",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Please<!-- x --> wait...</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait interstitial split across inline elements",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p><span>Please</span> wait...</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait interstitial with block element before loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><h1>App</h1><p>Loading...</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait interstitial on 302 escalates",
+			in: Input{StatusCode: 302, ContentType: "text/html",
+				Body: `<body><p>Please wait...</p><script src="/app.js"></script></body>`},
+			want: UseBrowser, tag: "spa_shell",
+		},
+		{
+			name: "wait message on 404 stub does not escalate",
+			in: Input{StatusCode: 404, ContentType: "text/html",
+				Body: `<body><p>Error loading page</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "wait message on 500 stub does not escalate",
+			in: Input{StatusCode: 500, ContentType: "text/html",
+				Body: `<body><p>Please wait while we recover.</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "downloading does not match loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Downloading file...</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "uploading does not match loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Uploading file...</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "overloading does not match loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Overloading basics</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "reloading does not match loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Reloading notes</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "downloading split across inline span does not match loading",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Down<span>loading</span>...</p><script src="/app.js"></script></body>`},
+			want: AcceptHTTP, tag: "static_sufficient",
+		},
+		{
+			name: "loading after downloading still matches at word boundary",
+			in: Input{StatusCode: 200, ContentType: "text/html",
+				Body: `<body><p>Downloading... Loading...</p><script src="/app.js"></script></body>`},
 			want: UseBrowser, tag: "spa_shell",
 		},
 		{
@@ -457,7 +547,7 @@ func TestClassify(t *testing.T) {
 			want: AcceptHTTP, tag: "static_sufficient",
 		},
 		{
-			name: "first party script on 34 character contact page is spa shell",
+			name: "non-analytics script on 34 character contact page is spa shell",
 			in: Input{StatusCode: 200, Body: `<body><p>Write to info@example.com for help now!</p>` +
 				`<div id="app"></div><script src="/static/app.js"></script></body>`},
 			want: UseBrowser, tag: "spa_shell",
@@ -530,6 +620,27 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestLeadingMediaType(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"text/html", "text/html"},
+		{"TEXT/HTML; charset=utf-8", "text/html"},
+		{"  text/html charset=utf-8", "text/html"},
+		{"text/html, text/html", "text/html"},
+		{"text/plain\tcharset=utf-8", "text/plain"},
+		{"Application/XHTML+XML;charset=UTF-8", "application/xhtml+xml"},
+	}
+	for _, tt := range tests {
+		if got := LeadingMediaType(tt.in); got != tt.want {
+			t.Errorf("LeadingMediaType(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
 // FuzzClassify feeds arbitrary Tier 1 responses to Classify and DetectChallenge. Every body comes from an untrusted
 // site: the classifier must not panic, must give one of the documented reasons, and must give the same answer twice.
 func FuzzClassify(f *testing.F) {
@@ -559,6 +670,13 @@ func FuzzClassify(f *testing.F) {
 		blocked, vendor := DetectChallenge(status, nil, body)
 		if blocked != (vendor != "") {
 			t.Fatalf("DetectChallenge = %t, %q: a vendor is set exactly when blocked", blocked, vendor)
+		}
+		strongBlocked, strongVendor := DetectStrongChallenge(status, nil, body)
+		if strongBlocked != (strongVendor != "") {
+			t.Fatalf("DetectStrongChallenge = %t, %q: a vendor is set exactly when blocked", strongBlocked, strongVendor)
+		}
+		if strongBlocked && (!blocked || vendor != strongVendor) {
+			t.Fatalf("DetectStrongChallenge = (%t, %q) but DetectChallenge = (%t, %q)", strongBlocked, strongVendor, blocked, vendor)
 		}
 	})
 }

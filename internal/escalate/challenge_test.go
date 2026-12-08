@@ -135,6 +135,42 @@ func TestDetectChallenge(t *testing.T) {
 			wantBlocked: true, wantVendor: "akamai",
 		},
 		{
+			name:        "akamai uppercase reference id on 403",
+			status:      403,
+			body:        `<p>0.B797D817.1796735743.8527E56D</p>`,
+			wantBlocked: true, wantVendor: "akamai",
+		},
+		{
+			name:        "akamai short hex suffix on 403",
+			status:      403,
+			body:        `<p>0.b797d817.1796735743.1a2</p>`,
+			wantBlocked: true, wantVendor: "akamai",
+		},
+		{
+			name:        "akamai single hex char suffix on 403",
+			status:      403,
+			body:        `<p>0.b797d817.1796735743.f</p>`,
+			wantBlocked: true, wantVendor: "akamai",
+		},
+		{
+			name:        "akamai epoch starting with 2 on 403",
+			status:      403,
+			body:        `<p>18.4f2a1102.2000000000.5d2a7b1c</p>`,
+			wantBlocked: true, wantVendor: "akamai",
+		},
+		{
+			name:        "akamai unrealistic zero epoch is not a challenge",
+			status:      403,
+			body:        `<p>0.b797d817.0000000000.8527e56d</p>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "akamai suffix longer than 16 hex chars is not a challenge",
+			status:      403,
+			body:        `<p>0.b797d817.1796735743.0123456789abcdef0</p>`,
+			wantBlocked: false,
+		},
+		{
 			name:        "akamai reference id on 200 is not a challenge",
 			status:      200,
 			body:        akamaiReference403,
@@ -329,6 +365,94 @@ func TestDetectChallenge(t *testing.T) {
 	}
 }
 
+func TestDetectStrongChallenge(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		status      int
+		header      http.Header
+		body        string
+		wantBlocked bool
+		wantVendor  string
+	}{
+		{
+			name:        "cf-mitigated challenge on 429",
+			status:      429,
+			header:      http.Header{"Cf-Mitigated": {"challenge"}},
+			wantBlocked: true, wantVendor: "cloudflare",
+		},
+		{
+			name:        "just a moment title on 429",
+			status:      429,
+			body:        `<title>Just a moment...</title>`,
+			wantBlocked: true, wantVendor: "cloudflare",
+		},
+		{
+			name:        "reddit script check on 200",
+			status:      200,
+			body:        redditScriptCheck,
+			wantBlocked: true, wantVendor: "reddit",
+		},
+		{
+			name:        "reddit captcha on 429",
+			status:      429,
+			body:        redditCaptchaPage,
+			wantBlocked: true, wantVendor: "reddit",
+		},
+		{
+			name:        "cloudflare challenge platform on 429 is weak",
+			status:      429,
+			body:        `<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "datadome header on 429 is weak",
+			status:      429,
+			header:      http.Header{"X-Datadome": {"protected"}},
+			wantBlocked: false,
+		},
+		{
+			name:        "datadome body on 401 is weak",
+			status:      401,
+			body:        dataDome401,
+			wantBlocked: false,
+		},
+		{
+			name:        "perimeterx on 403 is weak",
+			status:      403,
+			body:        `<div id="px-captcha"></div>`,
+			wantBlocked: false,
+		},
+		{
+			name:        "akamai on 403 is weak",
+			status:      403,
+			body:        akamaiReference403,
+			wantBlocked: false,
+		},
+		{
+			name:        "status outside 200..599 is ignored",
+			status:      199,
+			header:      http.Header{"Cf-Mitigated": {"challenge"}},
+			wantBlocked: false,
+		},
+		{
+			name:        "status 600 is ignored",
+			status:      600,
+			body:        `<title>Just a moment...</title>`,
+			wantBlocked: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			blocked, vendor := DetectStrongChallenge(tt.status, tt.header, tt.body)
+			if blocked != tt.wantBlocked || vendor != tt.wantVendor {
+				t.Fatalf("DetectStrongChallenge() = (%t, %q), want (%t, %q)", blocked, vendor, tt.wantBlocked, tt.wantVendor)
+			}
+		})
+	}
+}
+
 func TestStripChallengeQuery(t *testing.T) {
 	t.Parallel()
 
@@ -342,6 +466,18 @@ func TestStripChallengeQuery(t *testing.T) {
 			"https://www.reddit.com/r/golang/?sort=top&t=week",
 		},
 		{"https://www.reddit.com/r/golang/?solution=1&sort=top", "https://www.reddit.com/r/golang/?solution=1&sort=top"},
+		{
+			"https://www.reddit.com/r/golang/?a=1;2&solution=1&js_challenge=1&jsc_token=2&jsc_orig_r=&b=3",
+			"https://www.reddit.com/r/golang/?a=1;2&b=3",
+		},
+		{
+			"https://www.reddit.com/r/golang/?bad=%ZZ&js_challenge=1&jsc_token=2&sort=top",
+			"https://www.reddit.com/r/golang/?bad=%ZZ&sort=top",
+		},
+		{
+			"https://www.reddit.com/r/golang/?%ZZ=1&solution=x&js_challenge=1&jsc_token=2&q=hello%20world",
+			"https://www.reddit.com/r/golang/?%ZZ=1&q=hello%20world",
+		},
 		{"https://example.com/?js_challenge=1&jsc_token=2", "https://example.com/?js_challenge=1&jsc_token=2"},
 		{"https://notreddit.com/?js_challenge=1&jsc_token=2", "https://notreddit.com/?js_challenge=1&jsc_token=2"},
 		{"https://www.reddit.com/r/golang/#top", "https://www.reddit.com/r/golang/#top"},

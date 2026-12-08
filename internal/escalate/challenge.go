@@ -10,23 +10,16 @@ import (
 // challengeScanLimit bounds how much of a response body DetectChallenge scans.
 const challengeScanLimit = 256 << 10
 
-// DetectChallenge reports whether a response is a WAF or CAPTCHA challenge page.
-//
-// Strong markers match at any status from 200 to 599: the cf-mitigated header and the exact "Just a moment..." title
-// (Cloudflare), and Reddit's two interstitials, its script check (title exactly "Reddit" and a form with the
-// js_challenge and jsc_token fields) and its CAPTCHA page (title exactly "Reddit - Prove your humanity"). Vendor markers
-// (DataDome, PerimeterX, Akamai, and the Cloudflare challenge-platform path) match only at statuses 401, 403, 429, and
-// 503: a bot block answers with one of them (DataDome answers some sites with 401). Akamai is recognized by its
-// error host, by "Reference #" next to "Access Denied", or by an Akamai reference ID such as
-// 0.b797d817.1796735743.8527e56d. Only the first 256 KiB of body is scanned. vendor is empty when blocked is false.
-func DetectChallenge(status int, header http.Header, body string) (blocked bool, vendor string) {
+// DetectStrongChallenge reports whether a response carries a strong WAF or CAPTCHA challenge marker at any status
+// from 200 to 599: the cf-mitigated: challenge header and the exact "Just a moment..." title (Cloudflare), and
+// Reddit's two interstitials, its script check (title exactly "Reddit" and a form with the js_challenge and jsc_token
+// fields) and its CAPTCHA page (title exactly "Reddit - Prove your humanity"). Only the first 256 KiB of body is
+// scanned. vendor is empty when blocked is false.
+func DetectStrongChallenge(status int, header http.Header, body string) (blocked bool, vendor string) {
 	if status < 200 || status > 599 {
 		return false, ""
 	}
-	scanned := body
-	if len(scanned) > challengeScanLimit {
-		scanned = scanned[:challengeScanLimit]
-	}
+	scanned := challengeScanPrefix(body)
 	title, hasTitle := firstTitle(scanned)
 	if headerEqualFold(header, "cf-mitigated", "challenge") || (hasTitle && title == "Just a moment...") {
 		return true, "cloudflare"
@@ -34,12 +27,35 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 	if hasTitle && isRedditChallenge(title, scanned) {
 		return true, "reddit"
 	}
+	return false, ""
+}
+
+// challengeScanPrefix returns at most challengeScanLimit leading bytes of body.
+func challengeScanPrefix(body string) string {
+	if len(body) > challengeScanLimit {
+		return body[:challengeScanLimit]
+	}
+	return body
+}
+
+// DetectChallenge reports whether a response is a WAF or CAPTCHA challenge page.
+//
+// Strong markers (DetectStrongChallenge) match at any status from 200 to 599. Vendor markers (DataDome, PerimeterX,
+// Akamai, and the Cloudflare challenge-platform path) match only at statuses 401, 403, 429, and 503: a bot block
+// answers with one of them (DataDome answers some sites with 401). Akamai is recognized by its error host, by
+// "Reference #" next to "Access Denied", or by an Akamai reference ID such as 0.b797d817.1796735743.8527e56d. Only the
+// first 256 KiB of body is scanned. vendor is empty when blocked is false.
+func DetectChallenge(status int, header http.Header, body string) (blocked bool, vendor string) {
+	if blocked, vendor := DetectStrongChallenge(status, header, body); blocked {
+		return true, vendor
+	}
 
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 	default:
 		return false, ""
 	}
+	scanned := challengeScanPrefix(body)
 	switch {
 	case containsFoldASCII(scanned, "/cdn-cgi/challenge-platform"):
 		return true, "cloudflare"
@@ -56,16 +72,17 @@ func DetectChallenge(status int, header http.Header, body string) (blocked bool,
 }
 
 // akamaiReferenceID matches the reference ID that Akamai prints on its block pages: a short decimal, 8 hex digits, a
-// 10-digit Unix time and a hex suffix, separated by dots (for example 18.4f2a1102.1700000000.5d2a7b1c). It is applied
-// to at most challengeScanLimit bytes and only at the block statuses; RE2 matching is linear in the input.
-var akamaiReferenceID = regexp.MustCompile(`(?:^|[^0-9A-Za-z.])[0-9]{1,3}\.[0-9a-f]{8}\.[0-9]{10}\.[0-9a-f]{4,16}(?:$|[^0-9A-Za-z.])`)
+// 10-digit Unix time and a 1–16 hex suffix, separated by dots (for example 18.4f2a1102.1700000000.5d2a7b1c). It is
+// applied to at most challengeScanLimit bytes and only at the block statuses; RE2 matching is linear in the input.
+var akamaiReferenceID = regexp.MustCompile(`(?:^|[^0-9A-Za-z.])[0-9]{1,3}\.[0-9a-fA-F]{8}\.[12][0-9]{9}\.[0-9a-fA-F]{1,16}(?:$|[^0-9A-Za-z.])`)
 
 // redditChallengeParams are the query parameters that Reddit's script check adds to the page address when it submits.
 var redditChallengeParams = []string{"solution", "js_challenge", "jsc_token", "jsc_orig_r"}
 
 // StripChallengeQuery returns u without the query parameters that Reddit's script check adds (solution, js_challenge,
 // jsc_token, jsc_orig_r), or u itself when its host is not reddit.com or a subdomain or it lacks js_challenge and
-// jsc_token. The other parameters keep their order.
+// jsc_token. The other parameters keep their original order and raw encoding even when an unrelated parameter contains
+// a semicolon or malformed percent-escape.
 func StripChallengeQuery(u *url.URL) *url.URL {
 	if u == nil || u.RawQuery == "" {
 		return u
@@ -74,12 +91,26 @@ func StripChallengeQuery(u *url.URL) *url.URL {
 	if host != "reddit.com" && !strings.HasSuffix(host, ".reddit.com") {
 		return u
 	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || !q.Has("js_challenge") || !q.Has("jsc_token") {
+	parts := strings.Split(u.RawQuery, "&")
+	var hasChallenge, hasToken bool
+	for _, part := range parts {
+		name, _, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(name)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "js_challenge":
+			hasChallenge = true
+		case "jsc_token":
+			hasToken = true
+		}
+	}
+	if !hasChallenge || !hasToken {
 		return u
 	}
-	kept := make([]string, 0, 4)
-	for _, part := range strings.Split(u.RawQuery, "&") {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
 		name, _, _ := strings.Cut(part, "=")
 		if key, err := url.QueryUnescape(name); err == nil && isRedditChallengeParam(key) {
 			continue

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestCodeValues(t *testing.T) {
@@ -103,6 +104,50 @@ func TestCodeOf(t *testing.T) {
 			gotCode, gotOK := CodeOf(tt.err)
 			if gotCode != tt.wantCode || gotOK != tt.wantOK {
 				t.Fatalf("CodeOf() = (%q, %t), want (%q, %t)", gotCode, gotOK, tt.wantCode, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	var nilErr *Error
+	if got := nilErr.WithRetryAfter(5 * time.Second); got != nil {
+		t.Fatalf("nil.WithRetryAfter() = %v, want nil", got)
+	}
+
+	e := New(CodeRateLimited, "slow down")
+	if got := e.WithRetryAfter(0); got != e || e.RetryAfter != 0 {
+		t.Fatalf("WithRetryAfter(0) = (%v, %v), want unchanged zero", got, e.RetryAfter)
+	}
+	if got := e.WithRetryAfter(-3 * time.Second); got != e || e.RetryAfter != 0 {
+		t.Fatalf("WithRetryAfter(-3s) = (%v, %v), want unchanged zero", got, e.RetryAfter)
+	}
+	if got := e.WithRetryAfter(12 * time.Second); got != e || e.RetryAfter != 12*time.Second {
+		t.Fatalf("WithRetryAfter(12s) = (%v, %v), want 12s", got, e.RetryAfter)
+	}
+
+	tests := []struct {
+		name   string
+		err    error
+		want   time.Duration
+		wantOK bool
+	}{
+		{name: "nil error", err: nil},
+		{name: "plain error", err: errors.New("boom")},
+		{name: "rcerr without retry after", err: New(CodeRateLimited, "wait")},
+		{name: "rcerr with negative retry after", err: &Error{Code: CodeRateLimited, RetryAfter: -time.Second}},
+		{name: "direct rcerr with retry after", err: New(CodeRateLimited, "wait").WithRetryAfter(30 * time.Second), want: 30 * time.Second, wantOK: true},
+		{name: "wrapped rcerr with retry after", err: fmt.Errorf("scrape: %w", New(CodeRateLimited, "wait").WithRetryAfter(2500*time.Millisecond)), want: 2500 * time.Millisecond, wantOK: true},
+		{name: "outer rcerr without retry after shadows inner", err: Wrap(CodeInternal, "outer", New(CodeRateLimited, "wait").WithRetryAfter(10*time.Second))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := RetryAfterOf(tt.err)
+			if got != tt.want || ok != tt.wantOK {
+				t.Fatalf("RetryAfterOf() = (%v, %t), want (%v, %t)", got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

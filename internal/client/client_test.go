@@ -303,6 +303,19 @@ func TestErrorCodesRoundTrip(t *testing.T) {
 			assertRcerr(t, call.name, call.run(t.Context()), rcerr.CodeInternal, "internal error")
 		}
 	})
+	t.Run("rate limited preserves retry-after", func(t *testing.T) {
+		t.Parallel()
+
+		rateErr := rcerr.New(rcerr.CodeRateLimited, "too frequent").WithRetryAfter(2500 * time.Millisecond)
+		c := unixClient(t, serveUnix(t, daemonHandler(failingFake(rateErr))), "")
+		for _, call := range errorCalls(c) {
+			err := call.run(t.Context())
+			assertRcerr(t, call.name, err, rcerr.CodeRateLimited, "too frequent")
+			if wait, ok := rcerr.RetryAfterOf(err); !ok || wait != 3*time.Second {
+				t.Errorf("%s: RetryAfterOf = (%v, %t), want (3s, true)", call.name, wait, ok)
+			}
+		}
+	})
 }
 
 // errorCall is one operation of the client, as a function of its context.

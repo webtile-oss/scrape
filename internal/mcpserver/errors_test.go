@@ -47,6 +47,7 @@ func TestServiceRcerrCodesAreReported(t *testing.T) {
 		rcerr.CodeQueueTimeout,
 		rcerr.CodeMemoryPressure,
 		rcerr.CodeChallengeBlocked,
+		rcerr.CodeRateLimited,
 		rcerr.CodeBrowserUnavailable,
 		rcerr.CodeEgressUnavailable,
 		rcerr.CodeUpstreamTimeout,

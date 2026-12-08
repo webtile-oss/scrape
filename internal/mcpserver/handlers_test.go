@@ -332,6 +332,32 @@ func TestScrapeScreenshotAndRequestedEmptyFields(t *testing.T) {
 	}
 }
 
+// TestScrapeEnvelopeFieldOrder checks that success and metadata appear before markdown and other format fields in the
+// raw JSON returned by the MCP scrape tool.
+func TestScrapeEnvelopeFieldOrder(t *testing.T) {
+	t.Parallel()
+
+	session := connect(t, NewServer(okService(), "test"))
+	result := callTool(t, session, toolScrape, `{"url":"https://example.test/","formats":["markdown","html","rawHtml","links","images","screenshot"]}`)
+	if result.IsError {
+		t.Fatalf("IsError = true, text %s", textOf(t, result))
+	}
+	text := textOf(t, result)
+	requireMinified(t, text)
+	wantOrder := []string{`"success":true`, `"metadata":{`, `"markdown":`, `"html":`, `"rawHtml":`, `"links":`, `"images":`, `"screenshot":`}
+	prev := -1
+	for _, token := range wantOrder {
+		idx := strings.Index(text, token)
+		if idx < 0 {
+			t.Fatalf("token %s missing from envelope: %s", token, text)
+		}
+		if idx <= prev {
+			t.Fatalf("token %s at %d does not follow previous token at %d in envelope: %s", token, idx, prev, text)
+		}
+		prev = idx
+	}
+}
+
 // TestBatchEnvelope checks that the batch text is exactly the minified service batch result.
 func TestBatchEnvelope(t *testing.T) {
 	t.Parallel()

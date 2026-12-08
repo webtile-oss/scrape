@@ -5,6 +5,7 @@ package rcerr
 
 import (
 	"errors"
+	"time"
 )
 
 // Code is a stable, machine-readable error identifier.
@@ -30,11 +31,13 @@ const (
 	CodeInternal           Code = "INTERNAL_ERROR"
 )
 
-// Error is a webtile-scrape error carrying a Code, a human-readable Message, and an optional cause.
+// Error is a webtile-scrape error carrying a Code, a human-readable Message, an optional cause,
+// and an optional RetryAfter duration for rate-limited responses.
 type Error struct {
-	Code    Code
-	Message string
-	Err     error
+	Code       Code
+	Message    string
+	Err        error
+	RetryAfter time.Duration
 }
 
 // New returns an Error with the given code and message and no cause.
@@ -55,6 +58,14 @@ func (e *Error) Error() string {
 	return string(e.Code) + ": " + e.Message
 }
 
+// WithRetryAfter sets RetryAfter to d when d > 0 and returns e.
+func (e *Error) WithRetryAfter(d time.Duration) *Error {
+	if e != nil && d > 0 {
+		e.RetryAfter = d
+	}
+	return e
+}
+
 // Unwrap returns the cause of the error, or nil when none is set.
 func (e *Error) Unwrap() error {
 	return e.Err
@@ -67,4 +78,13 @@ func CodeOf(err error) (Code, bool) {
 		return rc.Code, true
 	}
 	return "", false
+}
+
+// RetryAfterOf returns the positive RetryAfter duration of the first *Error in err's chain and reports whether one was found.
+func RetryAfterOf(err error) (time.Duration, bool) {
+	var rc *Error
+	if errors.As(err, &rc) && rc.RetryAfter > 0 {
+		return rc.RetryAfter, true
+	}
+	return 0, false
 }

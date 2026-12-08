@@ -17,6 +17,11 @@ const maxCharRefLen = 32
 // maxTokenBytes bounds one tokenizer token. A token longer than this ends the scan and sets htmlFacts.truncated.
 const maxTokenBytes = 256 << 10
 
+// contentTextMaxBytes bounds the decoded, whitespace-collapsed content text that htmlScanner accumulates for wait and
+// throttle message checks. Holding up to 512 bytes covers all visibleTextTarget (250) ASCII runes plus collapsed
+// spaces while keeping memory bounded on multi-byte Unicode input.
+const contentTextMaxBytes = 512
+
 // analyticsHostSuffixes lists hosts of ad and analytics scripts. A script whose src host equals or is a subdomain of one
 // of them is not an external script for the SPA rule. The list is a copy of the one in internal/browser.
 var analyticsHostSuffixes = []string{
@@ -81,6 +86,7 @@ func scanHTML(body string) htmlFacts {
 		case html.ErrorToken:
 			if errors.Is(z.Err(), html.ErrBufferExceeded) {
 				s.facts.truncated = true
+				s.evalMessages()
 				return s.facts
 			}
 			if s.rootOpen {
@@ -89,6 +95,7 @@ func scanHTML(body string) htmlFacts {
 			if s.mainDepth > 0 && !s.mainHasText {
 				s.facts.emptyMain = true
 			}
+			s.evalMessages()
 			return s.facts
 		case html.TextToken:
 			s.text(z.Raw())
@@ -122,6 +129,12 @@ type htmlScanner struct {
 	mainHasText bool
 	// rootOpen is set by an SPA root start tag until its first child element or text.
 	rootOpen bool
+	// contentText holds the first visibleTextTarget decoded, whitespace-collapsed content runes (at most
+	// contentTextMaxBytes bytes) for wait and throttle message checks at the end of scanHTML.
+	contentText     strings.Builder
+	contentTextFull bool
+	// pendingSpace records collapsed whitespace or a block/break tag boundary waiting before the next non-space rune.
+	pendingSpace bool
 }
 
 // inNonContent reports whether the scanner is currently inside page chrome, a hidden subtree, or a form list.
@@ -153,9 +166,8 @@ func (s *htmlScanner) text(raw []byte) {
 	}
 	s.facts.visibleRunes += countNonSpace(raw, visibleTextTarget-s.facts.visibleRunes)
 	if !s.inNonContent() {
-		s.noteMessages(raw)
 		if need := visibleTextTarget - s.facts.contentRunes; need > 0 {
-			added := countNonSpace(raw, need)
+			added := s.scanContent(raw, need)
 			s.facts.contentRunes += added
 			if added > 0 && s.mainDepth > 0 {
 				s.mainHasText = true
@@ -166,15 +178,95 @@ func (s *htmlScanner) text(raw []byte) {
 	}
 }
 
-// noteMessages records a wait message or a throttle message in content text. Only short pages are interstitials or
-// throttle pages, so each check stops once the content read so far is long.
-func (s *htmlScanner) noteMessages(raw []byte) {
-	if !s.facts.waitMessage && s.facts.contentRunes < noscriptVisibleTextLimit && containsWaitMessage(raw) {
+// evalMessages checks the combined decoded content text for wait and throttle messages. Only short pages are
+// interstitials or throttle pages, so each check is skipped once the page reaches its length limit.
+func (s *htmlScanner) evalMessages() {
+	if s.contentText.Len() == 0 {
+		return
+	}
+	text := s.contentText.String()
+	if s.facts.contentRunes < noscriptVisibleTextLimit && containsWaitMessage(text) {
 		s.facts.waitMessage = true
 	}
-	if !s.facts.throttleMessage && s.facts.contentRunes < visibleTextTarget && containsThrottleMessage(raw) {
+	if s.facts.contentRunes < visibleTextTarget && containsThrottleMessage(text) {
 		s.facts.throttleMessage = true
 	}
+}
+
+// writeContentRune appends r to s.contentText, preceded by a single ASCII space when whitespace is pending, stopping
+// permanently once contentTextMaxBytes would be exceeded so UTF-8 runes are never split and text is never spliced.
+func (s *htmlScanner) writeContentRune(r rune) {
+	if s.contentTextFull {
+		return
+	}
+	need := utf8.RuneLen(r)
+	if need < 0 {
+		need = utf8.RuneLen(utf8.RuneError)
+	}
+	hasSpace := s.pendingSpace && s.contentText.Len() > 0
+	if hasSpace {
+		need++
+	}
+	if s.contentText.Len()+need > contentTextMaxBytes {
+		s.contentTextFull = true
+		return
+	}
+	if hasSpace {
+		s.contentText.WriteByte(' ')
+	}
+	s.pendingSpace = false
+	s.contentText.WriteRune(r)
+}
+
+// scanContent counts up to limit non-whitespace runes in raw and accumulates decoded, whitespace-collapsed text into
+// s.contentText. Character references are decoded before the whitespace check.
+func (s *htmlScanner) scanContent(raw []byte, limit int) int {
+	n := 0
+	for i := 0; i < len(raw) && n < limit; {
+		c := raw[i]
+		switch {
+		case c == '&':
+			end := charRefEnd(raw, i)
+			if end < 0 {
+				n++
+				s.writeContentRune('&')
+				i++
+				continue
+			}
+			decoded := html.UnescapeString(string(raw[i:end]))
+			if strings.TrimSpace(decoded) == "" {
+				s.pendingSpace = true
+			} else {
+				n++
+				for _, r := range decoded {
+					if unicode.IsSpace(r) {
+						s.pendingSpace = true
+					} else {
+						s.writeContentRune(r)
+					}
+				}
+			}
+			i = end
+		case c < utf8.RuneSelf:
+			if isASCIISpace(c) {
+				s.pendingSpace = true
+			} else {
+				n++
+				s.writeContentRune(rune(c))
+			}
+			i++
+		default:
+			r, size := utf8.DecodeRune(raw[i:])
+			if unicode.IsSpace(r) {
+				s.pendingSpace = true
+			} else {
+				n++
+				s.writeContentRune(r)
+			}
+			i += size
+		}
+	}
+	return n
 }
 
 // startTag handles a start or self-closing start tag.
@@ -245,6 +337,9 @@ func (s *htmlScanner) startTag(z *html.Tokenizer, selfClosing bool) {
 	if (rootID || tag == "app-root") && !isVoidElement(tag) && s.templateDepth == 0 {
 		s.rootOpen = true
 	}
+	if s.templateDepth == 0 && s.noscriptDepth == 0 && !s.inNonContent() && isBlockBreakTag(tag) {
+		s.pendingSpace = true
+	}
 	if s.templateDepth > 0 || s.noscriptDepth > 0 || isVoidElement(tag) {
 		return
 	}
@@ -306,6 +401,9 @@ func (s *htmlScanner) endTag(z *html.Tokenizer) {
 			s.skipTag = ""
 		}
 	}
+	if !s.inNonContent() && isBlockBreakTag(tag) {
+		s.pendingSpace = true
+	}
 	if s.mainDepth > 0 && tag == s.mainTag {
 		s.mainDepth--
 		if s.mainDepth == 0 {
@@ -334,6 +432,19 @@ func isNonContentTag(tag string, inMain bool) bool {
 func isVoidElement(tag string) bool {
 	switch tag {
 	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr":
+		return true
+	}
+	return false
+}
+
+// isBlockBreakTag reports whether tag visually separates surrounding text runs (block containers, table cells,
+// list items, headings, and line or thematic breaks).
+func isBlockBreakTag(tag string) bool {
+	switch tag {
+	case "address", "article", "aside", "blockquote", "br", "caption", "dd", "details", "dialog", "div", "dl", "dt",
+		"fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup",
+		"hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th",
+		"thead", "tr", "ul":
 		return true
 	}
 	return false
@@ -409,11 +520,12 @@ func containsJSRequiredMessage[S string | []byte](text S) bool {
 }
 
 // containsWaitMessage reports whether text is the message of an interstitial page that a script replaces: a wait or
-// loading message, or a request to enable JavaScript.
-func containsWaitMessage(text []byte) bool {
+// loading message, or a request to enable JavaScript. "loading" matches only at a word boundary (not preceded by an
+// ASCII letter) so words such as "downloading" or "reloading" do not match.
+func containsWaitMessage(text string) bool {
 	return containsJSRequiredMessage(text) ||
 		containsFoldASCII(text, "please wait") ||
-		containsFoldASCII(text, "loading") ||
+		containsWordStartFoldASCII(text, "loading") ||
 		containsFoldASCII(text, "one moment") ||
 		containsFoldASCII(text, "just a moment") ||
 		containsFoldASCII(text, "checking your browser") ||
@@ -426,6 +538,10 @@ func containsThrottleMessage[S string | []byte](text S) bool {
 	return containsFoldASCII(text, "too many requests") ||
 		containsFoldASCII(text, "rate limit") ||
 		containsFoldASCII(text, "rate-limit") ||
+		containsFoldASCII(text, "rate exceeded") ||
+		containsFoldASCII(text, "throttled") ||
+		containsFoldASCII(text, "slow down") ||
+		containsFoldASCII(text, "quota exceeded") ||
 		containsFoldASCII(text, "requests this quickly") ||
 		containsFoldASCII(text, "requests too quickly") ||
 		containsFoldASCII(text, "requests too fast")
@@ -489,9 +605,14 @@ func isASCIISpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
 }
 
+// isASCIILetter reports whether c is an ASCII letter.
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 // isASCIIAlnum reports whether c is an ASCII letter or digit.
 func isASCIIAlnum(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+	return isASCIILetter(c) || (c >= '0' && c <= '9')
 }
 
 // asciiLower lowercases an ASCII letter and returns every other byte unchanged.
@@ -505,6 +626,22 @@ func asciiLower(c byte) byte {
 // containsFoldASCII reports whether s contains lower, compared ASCII case-insensitively. lower must be lowercase ASCII.
 func containsFoldASCII[S string | []byte](s S, lower string) bool {
 	return indexFoldASCII(s, lower, 0) >= 0
+}
+
+// containsWordStartFoldASCII reports whether s contains lower (lowercase ASCII), compared ASCII case-insensitively, at
+// a position not immediately preceded by an ASCII letter.
+func containsWordStartFoldASCII(s, lower string) bool {
+	for from := 0; from+len(lower) <= len(s); {
+		i := indexFoldASCII(s, lower, from)
+		if i < 0 {
+			return false
+		}
+		if i == 0 || !isASCIILetter(s[i-1]) {
+			return true
+		}
+		from = i + 1
+	}
+	return false
 }
 
 // indexFoldASCII returns the first index at or after from where s contains lower, compared ASCII case-insensitively, or -1.

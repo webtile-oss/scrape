@@ -1,6 +1,7 @@
 package escalate
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,8 +32,9 @@ func DetectRateLimit(status int, header http.Header, contentType, body string, n
 		if !facts.throttleMessage || facts.contentRunes >= visibleTextTarget {
 			return false, 0
 		}
-	case strings.HasPrefix(leadingMediaType(contentType), "text/"):
-		if len(strings.Fields(body)) > 60 || !containsThrottleMessage(body) {
+	case strings.HasPrefix(LeadingMediaType(contentType), "text/"):
+		fields := strings.Fields(body)
+		if len(fields) > 60 || !containsThrottleMessage(strings.Join(fields, " ")) {
 			return false, 0
 		}
 	default:
@@ -57,6 +59,8 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 			return maxRetryAfter
 		}
 		wait = time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && secs > 0 {
+		return maxRetryAfter
 	} else if at, err := http.ParseTime(value); err == nil {
 		wait = at.Sub(now)
 	}

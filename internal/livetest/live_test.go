@@ -248,7 +248,7 @@ func isOriginUnreachable(err error) bool {
 		return false
 	}
 	switch code {
-	case rcerr.CodeFetchFailed, rcerr.CodeUpstreamTimeout, rcerr.CodeEgressUnavailable, rcerr.CodeChallengeBlocked:
+	case rcerr.CodeFetchFailed, rcerr.CodeUpstreamTimeout, rcerr.CodeEgressUnavailable, rcerr.CodeChallengeBlocked, rcerr.CodeRateLimited:
 		return true
 	default:
 		return false

@@ -229,7 +229,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		return rcerr.New(rcerr.CodeBodyTooLarge, "daemon response exceeds the client limit of 256 MiB; ask for fewer formats, a smaller maxChars or fewer URLs")
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode > 299 {
-		return statusError(resp.StatusCode, data)
+		return statusError(resp.StatusCode, resp.Header, data)
 	}
 	if out == nil {
 		return nil

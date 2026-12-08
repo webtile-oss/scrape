@@ -3,6 +3,8 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/webtile-oss/scrape/internal/rcerr"
 )
@@ -49,7 +51,21 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if rc.Code == rcerr.CodeInternal {
 		h.logger.ErrorContext(r.Context(), "request failed", "path", r.URL.Path, "error", err)
 	}
+	if rc.Code == rcerr.CodeRateLimited {
+		if wait, ok := rcerr.RetryAfterOf(err); ok {
+			w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(wait), 10))
+		}
+	}
 	h.writeError(w, r, StatusForCode(rc.Code), string(rc.Code), rc.Message)
+}
+
+// retryAfterSeconds rounds a positive duration up to whole seconds, returning at least 1.
+func retryAfterSeconds(wait time.Duration) int64 {
+	secs := int64(wait / time.Second)
+	if wait%time.Second != 0 {
+		secs++
+	}
+	return max(1, secs)
 }
 
 // writeError writes an ErrorResponse with status, code and msg.

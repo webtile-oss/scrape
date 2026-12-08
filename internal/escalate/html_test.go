@@ -230,6 +230,21 @@ func TestScanHTML(t *testing.T) {
 			body: `<noscript><iframe style="display:none"></iframe></noscript><p>real</p>`,
 			want: htmlFacts{visibleRunes: 4, contentRunes: 4},
 		},
+		{
+			name: "wait message across entity, comment, and inline element",
+			body: `<p><span>Please</span>&nbsp;<!-- c -->wait...</p>`,
+			want: htmlFacts{visibleRunes: 13, contentRunes: 13, waitMessage: true},
+		},
+		{
+			name: "throttle message across entity, comment, and inline element",
+			body: `<p><span>Too</span>&nbsp;<!-- c -->many requests</p>`,
+			want: htmlFacts{visibleRunes: 15, contentRunes: 15, throttleMessage: true},
+		},
+		{
+			name: "multibyte content respects text buffer bound without panicking",
+			body: `<p>` + strings.Repeat("🌊", 140) + `</p>`,
+			want: htmlFacts{visibleRunes: 140, contentRunes: 140},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -121,25 +121,45 @@ func newMapArgs() mapArgs {
 	return mapArgs{Limit: defaultMapLimit, TimeoutMs: defaultMapTimeoutMs}
 }
 
-// scrapeEnvelope is the output of scrape: success, the requested formats as top-level fields and metadata.
-// Only requested formats appear; a requested format that is empty is still present. Callers pass the normalised formats,
-// so empty formats yield markdown.
-func scrapeEnvelope(formats []string, res *pipeline.Result) map[string]any {
-	envelope := map[string]any{"success": true, "metadata": res.Metadata}
+// scrapeResultEnvelope is the ordered JSON output of scrape: success and metadata serialize first so agents see
+// statusCode, thinContent, blocked, and warning before large content fields. Pointer fields with omitempty distinguish
+// an unrequested format (nil, omitted) from a requested format whose value is empty (non-nil, serialized as "" or []).
+type scrapeResultEnvelope struct {
+	Success    bool              `json:"success"`
+	Metadata   pipeline.Metadata `json:"metadata"`
+	Markdown   *string           `json:"markdown,omitempty"`
+	HTML       *string           `json:"html,omitempty"`
+	RawHTML    *string           `json:"rawHtml,omitempty"`
+	Links      *[]string         `json:"links,omitempty"`
+	Images     *[]string         `json:"images,omitempty"`
+	Screenshot *string           `json:"screenshot,omitempty"`
+}
+
+// scrapeEnvelope is the output of scrape: success and metadata first, followed by the requested formats as top-level
+// fields. Only requested formats appear; a requested format that is empty is still present. Callers pass the
+// normalised formats, so empty formats yield markdown.
+func scrapeEnvelope(formats []string, res *pipeline.Result) scrapeResultEnvelope {
+	envelope := scrapeResultEnvelope{Success: true, Metadata: res.Metadata}
 	for _, format := range formats {
 		switch format {
 		case pipeline.FormatMarkdown:
-			envelope["markdown"] = res.Markdown
+			v := res.Markdown
+			envelope.Markdown = &v
 		case pipeline.FormatHTML:
-			envelope["html"] = res.HTML
+			v := res.HTML
+			envelope.HTML = &v
 		case pipeline.FormatRawHTML:
-			envelope["rawHtml"] = res.RawHTML
+			v := res.RawHTML
+			envelope.RawHTML = &v
 		case pipeline.FormatLinks:
-			envelope["links"] = orEmpty(res.Links)
+			v := orEmpty(res.Links)
+			envelope.Links = &v
 		case pipeline.FormatImages:
-			envelope["images"] = orEmpty(res.Images)
+			v := orEmpty(res.Images)
+			envelope.Images = &v
 		case pipeline.FormatScreenshot:
-			envelope["screenshot"] = res.Screenshot
+			v := res.Screenshot
+			envelope.Screenshot = &v
 		}
 	}
 	return envelope

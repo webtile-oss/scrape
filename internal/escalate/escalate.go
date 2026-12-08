@@ -97,7 +97,7 @@ func Classify(in Input) Decision {
 		return Decision{Action: UseBrowser, Reason: reasonEmptyContent}
 	case isScriptDataPage(facts):
 		return Decision{Action: UseBrowser, Reason: reasonScriptData}
-	case isWaitInterstitial(facts):
+	case isWaitInterstitial(in.StatusCode, facts):
 		return Decision{Action: UseBrowser, Reason: reasonSPAShell}
 	}
 	return Decision{Action: AcceptHTTP, Reason: reasonStaticSufficient}
@@ -117,7 +117,7 @@ func isEmptyContent(statusCode int, facts htmlFacts) bool {
 
 // isScriptDataPage reports whether the page builds its content from inline scripts: its non-chrome content is shorter
 // than visibleTextTarget and its inline scripts (excluding structured data) hold at least scriptDataMinBytes, or its
-// non-chrome content is below noscriptVisibleTextLimit alongside both a first-party external script and at least
+// non-chrome content is below noscriptVisibleTextLimit alongside both a non-analytics external script and at least
 // scriptAppMinBytes of inline script. A truncated scan never matches, because text after the cut was not counted.
 func isScriptDataPage(facts htmlFacts) bool {
 	if facts.truncated {
@@ -138,11 +138,16 @@ func isSPAShell(facts htmlFacts) bool {
 	return emptyShell || (facts.contentRunes < noscriptVisibleTextLimit && facts.noscriptJS)
 }
 
-// isWaitInterstitial reports whether the page is an interstitial that a script replaces: almost no non-chrome
-// content, that content is a wait or loading message (or asks for JavaScript), and a first-party external script
-// is present. Bot checks such as a bare "Please wait..." page have this shape. A truncated scan never matches.
-func isWaitInterstitial(facts htmlFacts) bool {
-	return !facts.truncated && facts.contentRunes < noscriptVisibleTextLimit && facts.waitMessage && facts.externalScript
+// isWaitInterstitial reports whether a 2xx or 3xx response is an interstitial that a script replaces: almost no
+// non-chrome content, that content is a wait or loading message (or asks for JavaScript), and a non-analytics script
+// (external or inline non-structured-data) is present. Bot checks such as a bare "Please wait..." page have this
+// shape. A truncated scan never matches.
+func isWaitInterstitial(statusCode int, facts htmlFacts) bool {
+	if statusCode < 200 || statusCode >= 400 || facts.truncated {
+		return false
+	}
+	hasScript := facts.externalScript || facts.dataScriptBytes > 0
+	return facts.contentRunes < noscriptVisibleTextLimit && facts.waitMessage && hasScript
 }
 
 // isHTMLContentType reports whether contentType is HTML or XHTML. An empty value counts as HTML.
@@ -153,16 +158,16 @@ func isHTMLContentType(contentType string) bool {
 	if contentType == "" {
 		return true
 	}
-	mediaType, _, err := mime.ParseMediaType(leadingMediaType(contentType))
+	mediaType, _, err := mime.ParseMediaType(LeadingMediaType(contentType))
 	if err != nil {
 		return false
 	}
 	return mediaType == "text/html" || mediaType == "application/xhtml+xml"
 }
 
-// leadingMediaType returns the lower-cased token before the first ";", ",", space, or tab, after surrounding
+// LeadingMediaType returns the lower-cased token before the first ";", ",", space, or tab, after surrounding
 // spaces are removed.
-func leadingMediaType(contentType string) string {
+func LeadingMediaType(contentType string) string {
 	contentType = strings.TrimSpace(contentType)
 	if i := strings.IndexAny(contentType, ";, \t"); i >= 0 {
 		contentType = contentType[:i]
