@@ -47,6 +47,9 @@ type htmlFacts struct {
 	// waitMessage is set when content text outside page chrome is a wait or loading message, or asks for JavaScript
 	// (containsWaitMessage). An interstitial that a script replaces shows such a message.
 	waitMessage bool
+	// throttleMessage is set when content text outside page chrome, read while the content is still shorter than
+	// visibleTextTarget, says that the site refuses requests for coming too fast (containsThrottleMessage).
+	throttleMessage bool
 	// emptyRoot is set when an SPA root element or <app-root> has no children and no text.
 	emptyRoot bool
 	// emptyMain is set when a visible <main> or [role="main"] landmark contains no non-whitespace content text.
@@ -163,11 +166,14 @@ func (s *htmlScanner) text(raw []byte) {
 	}
 }
 
-// noteMessages records a wait message in content text. Only short pages are interstitials, so the check stops once
-// the content read so far is long.
+// noteMessages records a wait message or a throttle message in content text. Only short pages are interstitials or
+// throttle pages, so each check stops once the content read so far is long.
 func (s *htmlScanner) noteMessages(raw []byte) {
 	if !s.facts.waitMessage && s.facts.contentRunes < noscriptVisibleTextLimit && containsWaitMessage(raw) {
 		s.facts.waitMessage = true
+	}
+	if !s.facts.throttleMessage && s.facts.contentRunes < visibleTextTarget && containsThrottleMessage(raw) {
+		s.facts.throttleMessage = true
 	}
 }
 
@@ -413,6 +419,16 @@ func containsWaitMessage(text []byte) bool {
 		containsFoldASCII(text, "checking your browser") ||
 		containsFoldASCII(text, "redirecting") ||
 		containsFoldASCII(text, "enable js")
+}
+
+// containsThrottleMessage reports whether text says that the site refuses requests because they come too fast.
+func containsThrottleMessage[S string | []byte](text S) bool {
+	return containsFoldASCII(text, "too many requests") ||
+		containsFoldASCII(text, "rate limit") ||
+		containsFoldASCII(text, "rate-limit") ||
+		containsFoldASCII(text, "requests this quickly") ||
+		containsFoldASCII(text, "requests too quickly") ||
+		containsFoldASCII(text, "requests too fast")
 }
 
 // countNonSpace counts non-whitespace runes in raw HTML text and stops once the count reaches limit.

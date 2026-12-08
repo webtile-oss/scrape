@@ -456,6 +456,7 @@ Scrapes a single URL using the same schema as `scrape`.
 | `QUEUE_TIMEOUT` | `429` | Request timed out waiting for a concurrency slot during a storm. |
 | `MEMORY_PRESSURE` | `503` | Host/process memory floor reached; Tier 2 browser slot refused to prevent OOM. |
 | `CHALLENGE_BLOCKED` | `502` | Remote WAF/CAPTCHA challenge persisted after browser escalation. |
+| `RATE_LIMITED` | `429` | The site refused the request as too frequent (a `429`, or a short throttle page at any status). The message says when to retry (`retry after <duration>` from `Retry-After`, or `retry later`). |
 | `BROWSER_UNAVAILABLE` | `503` | Browser rendering required/forced, but no Chrome/Chromium binary is available. |
 | `EGRESS_UNAVAILABLE` | `503` | Fail-closed WireGuard egress is configured and tunnel is down. |
 | `UPSTREAM_TIMEOUT` | `504` | Target site did not finish within request timeout. |

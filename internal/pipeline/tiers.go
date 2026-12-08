@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 	}
 	defer resp.Release()
 
-	decision, challenged, vendor := classifyTier1(resp, j)
+	decision, challenged, vendor, limit := classifyTier1(resp, j)
 	contentType := resp.Header.Get("Content-Type")
 	pg := page{
 		finalURL:    resp.FinalURL,
@@ -72,6 +73,14 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 		engine:      engineHTTP,
 	}
 
+	if limit.limited && !challenged {
+		// A throttle page is not the content, and a browser render would only add a request the site refuses.
+		if j.req.Render != RenderHTTP {
+			return nil, limit.err(resp.Status)
+		}
+		pg.markRateLimited(limit.retryAfter)
+		return p.finish(ctx, j, pg, slot)
+	}
 	if decision.Action == escalate.UseBrowser {
 		pg, err = p.escalateSlot(ctx, slot, j, decision.Reason, pg, resp)
 		if err != nil {
@@ -87,9 +96,30 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 	return p.finish(ctx, j, pg, slot)
 }
 
-// classifyTier1 returns the escalation decision for a Tier 1 response and whether its body is a challenge page, with
-// the vendor name. The HTML text the classifiers read is a copy made here, so it does not outlive this call.
-func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, string) {
+// rateLimit is the outcome of escalate.DetectRateLimit for one response.
+type rateLimit struct {
+	limited    bool
+	retryAfter time.Duration
+}
+
+// err returns the RATE_LIMITED error for a throttle response with status. The message names the wait the site asked
+// for, if any.
+func (r rateLimit) err(status int) error {
+	return rcerr.New(rcerr.CodeRateLimited, "the site refused the request as too frequent (HTTP "+strconv.Itoa(status)+"); "+r.retryText())
+}
+
+// retryText says when to retry: after the wait the site named, or later.
+func (r rateLimit) retryText() string {
+	if r.retryAfter > 0 {
+		return "retry after " + r.retryAfter.Round(time.Second).String()
+	}
+	return "retry later"
+}
+
+// classifyTier1 returns the escalation decision for a Tier 1 response, whether its body is a challenge page with the
+// vendor name, and whether it is a throttle response. The text the classifiers read is a copy made here, so it does
+// not outlive this call.
+func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, string, rateLimit) {
 	contentType := resp.Header.Get("Content-Type")
 	body := htmlBody(resp.Body, contentType)
 	decision := escalate.Classify(escalate.Input{
@@ -100,7 +130,24 @@ func classifyTier1(resp *fetcher.Response, j job) (escalate.Decision, bool, stri
 		Body:        body,
 	})
 	challenged, vendor := escalate.DetectChallenge(resp.Status, resp.Header, body)
-	return decision, challenged, vendor
+	text := body
+	if text == "" && isPlainText(contentType) && len(resp.Body) <= rateLimitTextBytes {
+		text = string(resp.Body)
+	}
+	var limit rateLimit
+	limit.limited, limit.retryAfter = escalate.DetectRateLimit(resp.Status, resp.Header, contentType, text, time.Now())
+	return decision, challenged, vendor, limit
+}
+
+// rateLimitTextBytes is the largest plain-text body that is copied for the throttle check; escalate.DetectRateLimit
+// reads at most as much.
+const rateLimitTextBytes = 64 << 10
+
+// isPlainText reports whether contentType is a text/* type other than HTML.
+func isPlainText(contentType string) bool {
+	media, _, _ := strings.Cut(contentType, ";")
+	media = strings.ToLower(strings.TrimSpace(media))
+	return strings.HasPrefix(media, "text/") && media != "text/html"
 }
 
 // escalateSlot renders the page in the browser while keeping the per-host slot of slot, which then holds the browser
@@ -188,10 +235,14 @@ func renderRequest(ctx context.Context, j job) RenderRequest {
 	}
 }
 
-// renderedPage turns a browser render into a page. A challenge page that survives the browser is CHALLENGE_BLOCKED.
+// renderedPage turns a browser render into a page. A challenge page that survives the browser is CHALLENGE_BLOCKED,
+// and a throttle page from the browser is RATE_LIMITED.
 func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
 	if blocked, vendor := escalate.DetectChallenge(rr.StatusCode, nil, rr.HTML); blocked {
 		return page{}, rcerr.New(rcerr.CodeChallengeBlocked, fmt.Sprintf("challenge page still present after browser rendering (%s)", vendor))
+	}
+	if limited, _ := escalate.DetectRateLimit(rr.StatusCode, nil, renderedContentType, rr.HTML, time.Now()); limited {
+		return page{}, rateLimit{limited: true}.err(rr.StatusCode)
 	}
 	finalURL := j.target
 	if rr.FinalURL != "" {
@@ -219,6 +270,16 @@ func renderedPage(j job, rr *RenderResult, reason string) (page, error) {
 		truncated:       rr.Truncated,
 	}, nil
 }
+
+// markRateLimited flags pg as a throttle response that a forced http request returns as fetched.
+func (pg *page) markRateLimited(retryAfter time.Duration) {
+	pg.blocked = true
+	pg.blockReason = blockReasonRateLimited
+	pg.warning = joinWarnings(pg.warning, "the site refused the request as too frequent; "+rateLimit{limited: true, retryAfter: retryAfter}.retryText()+"; the content is not the real page")
+}
+
+// blockReasonRateLimited is the blockReason of a throttle response returned by a forced http request.
+const blockReasonRateLimited = "rate_limited"
 
 // markBlocked flags pg as a challenge page detected on a forced Tier 1 response. The content is still returned.
 func (pg *page) markBlocked(vendor string) {

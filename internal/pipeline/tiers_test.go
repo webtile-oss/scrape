@@ -769,3 +769,102 @@ func TestScrapeTruncatedFollowsRequestedFormats(t *testing.T) {
 		})
 	}
 }
+
+// throttlePage is the shape of a throttle page: site chrome around one apology line.
+const throttlePage = `<html><head><title>News</title></head><body><center><table><tr><td><a href="/news">News</a></td></tr>
+<tr><td>Sorry, we're not able to serve your requests this quickly.</td></tr></table></center></body></html>`
+
+// TestScrapeRateLimited checks that a throttle response is a RATE_LIMITED error that names the wait the site asked for,
+// without a browser render, and that a forced http request returns it marked as blocked.
+func TestScrapeRateLimited(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		status       int
+		contentType  string
+		retryAfter   string
+		body         string
+		req          Request
+		renderer     *fakeRenderer
+		wantCode     rcerr.Code
+		wantMessage  string
+		wantBlocked  bool
+		wantWarning  string
+		wantRenders  int64
+		wantMarkdown string
+	}{
+		{
+			name: "throttle page at 503", status: 503, contentType: "text/html", body: throttlePage,
+			renderer: &fakeRenderer{}, wantCode: rcerr.CodeRateLimited, wantMessage: "(HTTP 503); retry later",
+		},
+		{
+			name: "429 json with retry-after", status: 429, contentType: "application/json", retryAfter: "30", body: `{"error":"slow"}`,
+			renderer: &fakeRenderer{}, wantCode: rcerr.CodeRateLimited, wantMessage: "(HTTP 429); retry after 30s",
+		},
+		{
+			name: "forced http returns the throttle page marked blocked", status: 503, contentType: "text/html", body: throttlePage,
+			req: Request{Render: RenderHTTP}, wantBlocked: true,
+			wantWarning: "the site refused the request as too frequent; retry later; the content is not the real page",
+		},
+		{
+			name: "maintenance page at 503 stays a page with a warning", status: 503, contentType: "text/html",
+			body:     `<html><body><h1>Down for maintenance</h1><p>Try again later.</p></body></html>`,
+			renderer: &fakeRenderer{}, wantWarning: "HTTP status 503", wantMarkdown: "Down for maintenance",
+		},
+		{
+			name: "throttle page from the browser", status: 200, contentType: "text/html", body: spaShellPage,
+			renderer: &fakeRenderer{render: func(_ context.Context, req RenderRequest) (*RenderResult, error) {
+				return &RenderResult{FinalURL: req.URL, StatusCode: http.StatusOK, ContentType: "text/html", HTML: throttlePage}, nil
+			}},
+			wantCode: rcerr.CodeRateLimited, wantMessage: "(HTTP 200); retry later", wantRenders: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.retryAfter != "" {
+					w.Header().Set("Retry-After", tt.retryAfter)
+				}
+				w.Header().Set("Content-Type", tt.contentType)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+			opts := Options{}
+			if tt.renderer != nil {
+				opts.Renderer = tt.renderer
+			}
+			p := newRoutingPipeline(t, srv, opts)
+
+			req := tt.req
+			req.URL = "http://ok.test/item"
+			res, err := p.Scrape(context.Background(), req)
+			if tt.renderer != nil && tt.renderer.calls.Load() != tt.wantRenders {
+				t.Fatalf("renderer calls = %d, want %d", tt.renderer.calls.Load(), tt.wantRenders)
+			}
+			if tt.wantCode != "" {
+				requireCode(t, err, tt.wantCode)
+				if !strings.Contains(err.Error(), tt.wantMessage) {
+					t.Fatalf("error = %q, want it to contain %q", err.Error(), tt.wantMessage)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Scrape() error = %v", err)
+			}
+			m := res.Metadata
+			if m.Blocked != tt.wantBlocked || (tt.wantBlocked && m.BlockReason != "rate_limited") {
+				t.Fatalf("blocked/reason = %t/%q, want %t/rate_limited", m.Blocked, m.BlockReason, tt.wantBlocked)
+			}
+			if m.Warning != tt.wantWarning {
+				t.Fatalf("Warning = %q, want %q", m.Warning, tt.wantWarning)
+			}
+			if !strings.Contains(res.Markdown, tt.wantMarkdown) {
+				t.Fatalf("Markdown = %q, want it to contain %q", res.Markdown, tt.wantMarkdown)
+			}
+		})
+	}
+}

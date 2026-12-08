@@ -19,7 +19,7 @@ func StatusForCode(code rcerr.Code) int {
 		return http.StatusForbidden
 	case rcerr.CodeBodyTooLarge:
 		return http.StatusRequestEntityTooLarge
-	case rcerr.CodeQueueTimeout:
+	case rcerr.CodeQueueTimeout, rcerr.CodeRateLimited:
 		return http.StatusTooManyRequests
 	case rcerr.CodeMemoryPressure, rcerr.CodeBrowserUnavailable, rcerr.CodeEgressUnavailable:
 		return http.StatusServiceUnavailable

@@ -20,6 +20,7 @@ const (
 	CodeQueueTimeout       Code = "QUEUE_TIMEOUT"
 	CodeMemoryPressure     Code = "MEMORY_PRESSURE"
 	CodeChallengeBlocked   Code = "CHALLENGE_BLOCKED"
+	CodeRateLimited        Code = "RATE_LIMITED"
 	CodeBrowserUnavailable Code = "BROWSER_UNAVAILABLE"
 	CodeEgressUnavailable  Code = "EGRESS_UNAVAILABLE"
 	CodeUpstreamTimeout    Code = "UPSTREAM_TIMEOUT"

@@ -18,6 +18,7 @@ var knownCodes = map[rcerr.Code]bool{
 	rcerr.CodeQueueTimeout:       true,
 	rcerr.CodeMemoryPressure:     true,
 	rcerr.CodeChallengeBlocked:   true,
+	rcerr.CodeRateLimited:        true,
 	rcerr.CodeBrowserUnavailable: true,
 	rcerr.CodeEgressUnavailable:  true,
 	rcerr.CodeUpstreamTimeout:    true,

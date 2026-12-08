@@ -21,6 +21,7 @@ func TestCodeValues(t *testing.T) {
 		{CodeQueueTimeout, "QUEUE_TIMEOUT"},
 		{CodeMemoryPressure, "MEMORY_PRESSURE"},
 		{CodeChallengeBlocked, "CHALLENGE_BLOCKED"},
+		{CodeRateLimited, "RATE_LIMITED"},
 		{CodeBrowserUnavailable, "BROWSER_UNAVAILABLE"},
 		{CodeEgressUnavailable, "EGRESS_UNAVAILABLE"},
 		{CodeUpstreamTimeout, "UPSTREAM_TIMEOUT"},

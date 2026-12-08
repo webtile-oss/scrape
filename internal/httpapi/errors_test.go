@@ -26,6 +26,7 @@ func TestStatusForCode(t *testing.T) {
 		{rcerr.CodeQueueTimeout, http.StatusTooManyRequests},
 		{rcerr.CodeMemoryPressure, http.StatusServiceUnavailable},
 		{rcerr.CodeChallengeBlocked, http.StatusBadGateway},
+		{rcerr.CodeRateLimited, http.StatusTooManyRequests},
 		{rcerr.CodeBrowserUnavailable, http.StatusServiceUnavailable},
 		{rcerr.CodeEgressUnavailable, http.StatusServiceUnavailable},
 		{rcerr.CodeUpstreamTimeout, http.StatusGatewayTimeout},
