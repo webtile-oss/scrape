@@ -17,16 +17,18 @@ Pre-release: version 0.1.0 is not published yet. Until it is, install with Go (b
 macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/webtile-oss/scrape/main/scripts/install.sh | sh
+curl -fsSL https://webtile.sh/install | sh
 ```
 
 Windows, in PowerShell 5.1 or 7:
 
 ```powershell
-irm https://raw.githubusercontent.com/webtile-oss/scrape/main/scripts/install.ps1 | iex
+irm https://webtile.sh/install.ps1 | iex
 ```
 
-Both installers check the release archive against `checksums.txt`, install into your user folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\webtile-scrape`) and then run `webtile-scrape setup`, which shows its plan and asks once before it changes anything.
+One installer covers every Webtile tool, so it asks which ones you want: Scrape, Focus, Search or Track. It checks each release archive against `checksums.txt`, installs into your user folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\webtile`) and then runs setup, which shows its plan and asks once before it changes anything.
+
+Scripts and agents can skip the questions with `curl -fsSL https://webtile.sh/install | sh -s -- --products scrape --yes`, or on Windows `& ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape -Yes`.
 
 Until 0.1.0 ships, build from source:
 
@@ -44,11 +46,12 @@ webtile-scrape setup
 | Scoop (Windows) | `scoop bucket add webtile-oss https://github.com/webtile-oss/scoop-bucket`<br>`scoop install webtile-oss/webtile-scrape` | `scoop update webtile-scrape` |
 | Linux packages | `.deb`, `.rpm` or `.apk` from [Releases](https://github.com/webtile-oss/scrape/releases) | install the newer package |
 | Go 1.27 or later | `go install github.com/webtile-oss/scrape/cmd/webtile-scrape@latest` | the same command |
+| Scrape-only installer | `curl -fsSL https://raw.githubusercontent.com/webtile-oss/scrape/main/scripts/install.sh \| sh`<br>`irm https://raw.githubusercontent.com/webtile-oss/scrape/main/scripts/install.ps1 \| iex` | `webtile-scrape update` |
 | Standalone binary | an archive from [Releases](https://github.com/webtile-oss/scrape/releases) | `webtile-scrape update` |
 
 After a package manager install, run `webtile-scrape setup` to connect your agents.
 
-Installer options: `VERSION`, `INSTALL_DIR` and `NO_SETUP=1` change the defaults, and `sh -s -- --no-setup` skips setup from the pipe. The installers refuse to run as root or Administrator unless `ALLOW_ROOT=1`. They do not overwrite a binary owned by a package manager, or a file that is not a `webtile-scrape` binary, unless `FORCE=1`. Windows on ARM64 gets the amd64 build, which runs under emulation.
+The Scrape-only installers put the binary in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\webtile-scrape` on Windows. Their options: `VERSION`, `INSTALL_DIR` and `NO_SETUP=1` change the defaults, and `sh -s -- --no-setup` skips setup from the pipe. The installers refuse to run as root or Administrator unless `ALLOW_ROOT=1`. They do not overwrite a binary owned by a package manager, or a file that is not a `webtile-scrape` binary, unless `FORCE=1`. Windows on ARM64 gets the amd64 build, which runs under emulation.
 
 </details>
 
@@ -115,11 +118,11 @@ curl -sS http://127.0.0.1:4242/v1/scrape \
 
 ## Measured
 
-Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0` build and default flags. Figures marked bench come from a repeatable cgroup v2 benchmark: memory is the scope's `memory.peak`, including the browser process tree, and CPU seconds come from the scope's counters under a background load of about 3. Several memory figures grow with CPU count because extractions run in parallel.
+Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0` build and default flags. Binary sizes are `stat` byte counts of `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` (matching `make build`, Go 1.27.5) at commit `8ec83df`, cross-compiled for the other targets. Figures marked bench come from a repeatable cgroup v2 benchmark: memory is the scope's `memory.peak`, including the browser process tree, and CPU seconds come from the scope's counters under a background load of about 3. Several memory figures grow with CPU count because extractions run in parallel.
 
 | Workload | Result |
 | --- | --- |
-| Binary size, stripped, `CGO_ENABLED=0` | 22.1 MB |
+| Binary size, stripped, `CGO_ENABLED=0` | 22.1 MB on linux/amd64 (22,130,848 bytes, 21.1 MiB), 20.8 MB on linux/arm64, 21.4 MB on macOS arm64, 22.7 MB on macOS amd64, 22.6 MB on Windows amd64 |
 | MCP stdio start to `initialize`, `mcp --standalone`, 15 runs | 4.9 ms median, 5.7 ms max (bench) |
 | Idle, before the browser is first used | 24–26 MiB RSS, or 12–14 MiB by cgroup accounting (bench) |
 | Idle one minute after a storm of 160 pages of 2 and 14 MiB (355 MiB peak) | about 50 MiB, browser shut down |
