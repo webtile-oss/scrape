@@ -95,6 +95,14 @@ homebrew_casks:
     license: MIT
     binaries:
       - webtile-scrape
+    # The binary is not notarized, so macOS would refuse to run it from the quarantined download. Clear the bit after
+    # install (GoReleaser v2.19+ declarative install steps).
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/webtile-scrape"]
+          end
 
 scoops:
   - name: webtile-scrape
