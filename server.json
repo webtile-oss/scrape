@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.webtile-oss/scrape",
+  "title": "Webtile Scrape",
+  "description": "Single-binary web scraper and native MCP server.",
+  "version": "0.1.0",
+  "websiteUrl": "https://webtile.sh/scrape/",
+  "repository": {
+    "url": "https://github.com/webtile-oss/scrape",
+    "source": "github",
+    "id": "1486768855"
+  },
+  "icons": [
+    {
+      "src": "https://webtile.sh/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ]
+}

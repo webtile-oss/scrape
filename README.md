@@ -10,8 +10,6 @@ Webtile Scrape fetches web pages for AI agents and hands back clean Markdown. It
 
 Most pages never touch a browser: they finish on its own HTTP/2 client. Pages that need JavaScript go to your installed Chrome or Chromium, which starts on demand and shuts down after 90 seconds without work. Nothing is cached on disk.
 
-Pre-release: version 0.1.0 is not published yet. Until it is, install with Go (below).
-
 ## Install
 
 macOS and Linux:
@@ -30,7 +28,7 @@ One installer covers every Webtile tool, so it asks which ones you want: Scrape,
 
 Scripts and agents can skip the questions with `curl -fsSL https://webtile.sh/install | sh -s -- --products scrape --yes`, or on Windows `& ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape -Yes`.
 
-Until 0.1.0 ships, build from source:
+Or build from source:
 
 ```sh
 go install github.com/webtile-oss/scrape/cmd/webtile-scrape@latest
@@ -138,6 +136,8 @@ Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0`
 | The same, 10 tabs | 10 s, peak 403 MiB (bench) |
 | Extra disk for the browser, using the system Chrome or Chromium | 0 MB (about 280 MB to install `chrome-headless-shell` instead) |
 | Scrape cache on disk | 0 bytes |
+
+Head-to-head results against Firecrawl, Crawl4AI and Jina Reader on 100 mirrored pages are in [`docs/benchmarks/METHOD.md`](docs/benchmarks/METHOD.md) and [`docs/benchmarks/results-2026-12-06.json`](docs/benchmarks/results-2026-12-06.json).
 
 ## How it works
 

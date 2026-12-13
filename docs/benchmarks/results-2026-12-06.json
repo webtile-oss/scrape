@@ -1,0 +1,954 @@
+{
+  "machine": {
+    "cgroup": "cgroup2fs",
+    "clientAndMirrorPinnedCpus": "8-11",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13500",
+    "docker": "29.10.1",
+    "kernel": "7.3.6-200.nobara.fc44.x86_64",
+    "loadAvgAtCapture": "0.79 1.38 1.23",
+    "logicalCpus": 20,
+    "mirrorDelayMs": 50,
+    "mirrorProtocol": "http",
+    "os": "Nobara Linux 44",
+    "ramTotalBytes": 33320181760,
+    "toolMemoryLimitBytes": 6442450944,
+    "toolPinnedCpus": "2,4",
+    "toolSwap": false
+  },
+  "rows": [
+    {
+      "id": "webtile-scrape-auto",
+      "label": "Webtile Scrape (default, HTTP first)",
+      "status": "ok",
+      "runsCompleted": 5,
+      "runsTotal": 5,
+      "images": [
+        {
+          "ref": "bench-webtile-scrape:bf5763a",
+          "id": "sha256:fb661073f7a274360b1b3748dde5cf2d92ad6dd45d59f5791b58497761c9dc09",
+          "sizeBytes": 1415896462,
+          "digest": "bench-webtile-scrape@sha256:fb661073f7a274360b1b3748dde5cf2d92ad6dd45d59f5791b58497761c9dc09"
+        }
+      ],
+      "browser": "Google Chrome for Testing 158.0.8127.107",
+      "metrics": {
+        "cold_start_s": {
+          "median": 0.640837597,
+          "min": 0.619669231,
+          "max": 0.658554949,
+          "n": 5,
+          "unit": "s"
+        },
+        "cpu_seconds": {
+          "median": 10.507696,
+          "min": 10.49488,
+          "max": 10.53309,
+          "n": 5,
+          "unit": "s"
+        },
+        "disk_mb": {
+          "unit": "MB",
+          "value": 1415.896462
+        },
+        "idle_anon_after_mb": {
+          "median": 18.84375,
+          "min": 16.28125,
+          "max": 22.87890625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_anon_boot_mb": {
+          "median": 7.76171875,
+          "min": 5.8359375,
+          "max": 8.0703125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_after_mb": {
+          "median": 66,
+          "min": 56.42578125,
+          "max": 229.296875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_boot_mb": {
+          "median": 8.56640625,
+          "min": 6.53125,
+          "max": 83.7578125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "latency_p50_ms": {
+          "median": 464,
+          "min": 440,
+          "max": 475,
+          "n": 5,
+          "unit": "ms"
+        },
+        "latency_p95_ms": {
+          "median": 5955,
+          "min": 5880,
+          "max": 6210,
+          "n": 5,
+          "unit": "ms"
+        },
+        "oom_kills": {
+          "total": 0
+        },
+        "pages_per_min": {
+          "median": 366.301482936822,
+          "min": 363.1845380466315,
+          "max": 372.0189081422889,
+          "n": 5,
+          "unit": "pages/min"
+        },
+        "peak_anon_mb": {
+          "median": 267.91796875,
+          "min": 261.75390625,
+          "max": 295.15625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_kernel_mb": {
+          "median": 526.5234375,
+          "min": 510.70703125,
+          "max": 594.98046875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_mb": {
+          "median": 332.0859375,
+          "min": 321.48828125,
+          "max": 503.98046875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "success_rate": {
+          "median": 0.82,
+          "min": 0.82,
+          "max": 0.82,
+          "n": 5,
+          "unit": "ratio"
+        }
+      },
+      "liveSuccessRate": {
+        "median": 0.81,
+        "min": 0.81,
+        "max": 0.81,
+        "n": 1,
+        "unit": "ratio"
+      },
+      "failureReasons": {
+        "marker missing": 90
+      },
+      "byGroup": {
+        "hard": {
+          "pages": 10,
+          "successes": {
+            "median": 9,
+            "min": 9,
+            "max": 9,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "js": {
+          "pages": 26,
+          "successes": {
+            "median": 16,
+            "min": 16,
+            "max": 16,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "large": {
+          "pages": 15,
+          "successes": {
+            "median": 13,
+            "min": 13,
+            "max": 13,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "static": {
+          "pages": 49,
+          "successes": {
+            "median": 44,
+            "min": 44,
+            "max": 44,
+            "n": 5,
+            "unit": "pages"
+          }
+        }
+      }
+    },
+    {
+      "id": "webtile-scrape-browser",
+      "label": "Webtile Scrape (browser forced)",
+      "status": "ok",
+      "runsCompleted": 5,
+      "runsTotal": 5,
+      "images": [
+        {
+          "ref": "bench-webtile-scrape:bf5763a",
+          "id": "sha256:fb661073f7a274360b1b3748dde5cf2d92ad6dd45d59f5791b58497761c9dc09",
+          "sizeBytes": 1415896462,
+          "digest": "bench-webtile-scrape@sha256:fb661073f7a274360b1b3748dde5cf2d92ad6dd45d59f5791b58497761c9dc09"
+        }
+      ],
+      "browser": "Google Chrome for Testing 158.0.8127.107",
+      "metrics": {
+        "cold_start_s": {
+          "median": 1.404892616,
+          "min": 1.376423883,
+          "max": 1.443776799,
+          "n": 5,
+          "unit": "s"
+        },
+        "cpu_seconds": {
+          "median": 38.307742,
+          "min": 38.088203,
+          "max": 40.920662,
+          "n": 5,
+          "unit": "s"
+        },
+        "disk_mb": {
+          "unit": "MB",
+          "value": 1415.896462
+        },
+        "idle_anon_after_mb": {
+          "median": 15.984375,
+          "min": 15.09375,
+          "max": 17.125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_anon_boot_mb": {
+          "median": 64.73828125,
+          "min": 62.73046875,
+          "max": 64.984375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_after_mb": {
+          "median": 55.44921875,
+          "min": 45.8984375,
+          "max": 61.82421875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_boot_mb": {
+          "median": 68.125,
+          "min": 66.22265625,
+          "max": 68.4140625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "latency_p50_ms": {
+          "median": 8244,
+          "min": 7993,
+          "max": 8468,
+          "n": 5,
+          "unit": "ms"
+        },
+        "latency_p95_ms": {
+          "median": 10586,
+          "min": 10215,
+          "max": 11212,
+          "n": 5,
+          "unit": "ms"
+        },
+        "oom_kills": {
+          "total": 0
+        },
+        "pages_per_min": {
+          "median": 93.03634329355837,
+          "min": 90.78799726412946,
+          "max": 94.49680764588285,
+          "n": 5,
+          "unit": "pages/min"
+        },
+        "peak_anon_mb": {
+          "median": 971.703125,
+          "min": 856.02734375,
+          "max": 1471.375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_kernel_mb": {
+          "median": 1210.14453125,
+          "min": 1083.3671875,
+          "max": 1561.8828125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_mb": {
+          "median": 1158.87890625,
+          "min": 1030.51953125,
+          "max": 1527.125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "success_rate": {
+          "median": 0.86,
+          "min": 0.86,
+          "max": 0.86,
+          "n": 5,
+          "unit": "ratio"
+        }
+      },
+      "liveSuccessRate": {
+        "median": 0.82,
+        "min": 0.82,
+        "max": 0.82,
+        "n": 1,
+        "unit": "ratio"
+      },
+      "failureReasons": {
+        "http 502: {\"success\":false,\"code\":\"FETCH_FAILED\",\"error\":\"na": 5,
+        "marker missing": 65
+      },
+      "byGroup": {
+        "hard": {
+          "pages": 10,
+          "successes": {
+            "median": 9,
+            "min": 9,
+            "max": 9,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "js": {
+          "pages": 26,
+          "successes": {
+            "median": 20,
+            "min": 20,
+            "max": 20,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "large": {
+          "pages": 15,
+          "successes": {
+            "median": 13,
+            "min": 13,
+            "max": 13,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "static": {
+          "pages": 49,
+          "successes": {
+            "median": 44,
+            "min": 44,
+            "max": 44,
+            "n": 5,
+            "unit": "pages"
+          }
+        }
+      }
+    },
+    {
+      "id": "firecrawl",
+      "label": "Firecrawl (stock compose stack)",
+      "status": "ok",
+      "runsCompleted": 5,
+      "runsTotal": 5,
+      "images": [
+        {
+          "ref": "ghcr.io/firecrawl/firecrawl@sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1",
+          "id": "sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1",
+          "sizeBytes": 1255197947,
+          "digest": "ghcr.io/firecrawl/firecrawl@sha256:c12694667c32a644f36bd195d2f856927bdf04d831eca8b07f8723fda47884e1"
+        },
+        {
+          "ref": "foundationdb/foundationdb@sha256:df1a2310c6dbe0d56def526b73606cc8fd414ecc42c50fba2588f13292f82d48",
+          "id": "sha256:df1a2310c6dbe0d56def526b73606cc8fd414ecc42c50fba2588f13292f82d48",
+          "sizeBytes": 1542889307,
+          "digest": "foundationdb/foundationdb@sha256:df1a2310c6dbe0d56def526b73606cc8fd414ecc42c50fba2588f13292f82d48"
+        },
+        {
+          "ref": "ghcr.io/firecrawl/nuq-postgres@sha256:ee267d9b736b15939c8306029d138ec98b38896bcdfb62f7aaa54f5118b61426",
+          "id": "sha256:ee267d9b736b15939c8306029d138ec98b38896bcdfb62f7aaa54f5118b61426",
+          "sizeBytes": 664128298,
+          "digest": "ghcr.io/firecrawl/nuq-postgres@sha256:ee267d9b736b15939c8306029d138ec98b38896bcdfb62f7aaa54f5118b61426"
+        },
+        {
+          "ref": "ghcr.io/firecrawl/playwright-service@sha256:227ce3d8059173925a5a0697c63a1e947662cca934a609151651f578774edd5d",
+          "id": "sha256:227ce3d8059173925a5a0697c63a1e947662cca934a609151651f578774edd5d",
+          "sizeBytes": 2140615657,
+          "digest": "ghcr.io/firecrawl/playwright-service@sha256:227ce3d8059173925a5a0697c63a1e947662cca934a609151651f578774edd5d"
+        },
+        {
+          "ref": "rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69",
+          "id": "sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69",
+          "sizeBytes": 385303390,
+          "digest": "rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69"
+        },
+        {
+          "ref": "redis@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434",
+          "id": "sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434",
+          "sizeBytes": 183342089,
+          "digest": "redis@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434"
+        }
+      ],
+      "metrics": {
+        "cold_start_s": {
+          "median": 15.203200605,
+          "min": 14.983308357,
+          "max": 15.594359842,
+          "n": 5,
+          "unit": "s"
+        },
+        "cpu_seconds": {
+          "median": 73.320433,
+          "min": 71.598523,
+          "max": 74.510066,
+          "n": 5,
+          "unit": "s"
+        },
+        "disk_mb": {
+          "unit": "MB",
+          "value": 6171.476688
+        },
+        "idle_anon_after_mb": {
+          "median": 1454.84375,
+          "min": 1429.8671875,
+          "max": 1481.921875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_anon_boot_mb": {
+          "median": 1155.36328125,
+          "min": 1118.28125,
+          "max": 1184.6796875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_after_mb": {
+          "median": 1901.375,
+          "min": 1842.875,
+          "max": 2151.4375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_boot_mb": {
+          "median": 1594.0234375,
+          "min": 1567.1171875,
+          "max": 1837.3125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "latency_p50_ms": {
+          "median": 5586,
+          "min": 5107,
+          "max": 5918,
+          "n": 5,
+          "unit": "ms"
+        },
+        "latency_p95_ms": {
+          "median": 11094,
+          "min": 10048,
+          "max": 12136,
+          "n": 5,
+          "unit": "ms"
+        },
+        "oom_kills": {
+          "total": 0
+        },
+        "pages_per_min": {
+          "median": 113.63462494161887,
+          "min": 111.89179324204672,
+          "max": 116.70009880782912,
+          "n": 5,
+          "unit": "pages/min"
+        },
+        "peak_anon_mb": {
+          "median": 2831.4296875,
+          "min": 2662.24609375,
+          "max": 3120.27734375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_kernel_mb": {
+          "median": 3637.30859375,
+          "min": 3274.26171875,
+          "max": 3843.484375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_mb": {
+          "median": 3553,
+          "min": 3262.91796875,
+          "max": 3831.6171875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "success_rate": {
+          "median": 0.77,
+          "min": 0.76,
+          "max": 0.78,
+          "n": 5,
+          "unit": "ratio"
+        }
+      },
+      "liveSuccessRate": {
+        "median": 0.62,
+        "min": 0.62,
+        "max": 0.62,
+        "n": 1,
+        "unit": "ratio"
+      },
+      "failureReasons": {
+        "http 500: {\"success\":false,\"code\":\"SCRAPE_ALL_ENGINES_FAILED": 15,
+        "marker missing": 86,
+        "too short": 15
+      },
+      "byGroup": {
+        "hard": {
+          "pages": 10,
+          "successes": {
+            "median": 8,
+            "min": 8,
+            "max": 8,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "js": {
+          "pages": 26,
+          "successes": {
+            "median": 9,
+            "min": 8,
+            "max": 10,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "large": {
+          "pages": 15,
+          "successes": {
+            "median": 15,
+            "min": 15,
+            "max": 15,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "static": {
+          "pages": 49,
+          "successes": {
+            "median": 45,
+            "min": 45,
+            "max": 45,
+            "n": 5,
+            "unit": "pages"
+          }
+        }
+      }
+    },
+    {
+      "id": "crawl4ai",
+      "label": "Crawl4AI",
+      "status": "ok",
+      "runsCompleted": 5,
+      "runsTotal": 5,
+      "images": [
+        {
+          "ref": "unclecode/crawl4ai@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68",
+          "id": "sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68",
+          "sizeBytes": 8300513443,
+          "digest": "unclecode/crawl4ai@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68"
+        }
+      ],
+      "metrics": {
+        "cold_start_s": {
+          "median": 4.1400721879999995,
+          "min": 4.078460998,
+          "max": 4.157196731,
+          "n": 5,
+          "unit": "s"
+        },
+        "cpu_seconds": {
+          "median": 112.248507,
+          "min": 110.517215,
+          "max": 115.770663,
+          "n": 5,
+          "unit": "s"
+        },
+        "disk_mb": {
+          "unit": "MB",
+          "value": 8300.513443
+        },
+        "idle_anon_after_mb": {
+          "median": 894.0234375,
+          "min": 848.28515625,
+          "max": 976.2734375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_anon_boot_mb": {
+          "median": 542.89453125,
+          "min": 536.4453125,
+          "max": 546.47265625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_after_mb": {
+          "median": 1507.44140625,
+          "min": 1425.0234375,
+          "max": 1572.0078125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_boot_mb": {
+          "median": 1103.37109375,
+          "min": 1095.84765625,
+          "max": 1136.4375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "latency_p50_ms": {
+          "median": 9269,
+          "min": 9036,
+          "max": 9826,
+          "n": 5,
+          "unit": "ms"
+        },
+        "latency_p95_ms": {
+          "median": 34551,
+          "min": 34342,
+          "max": 35904,
+          "n": 5,
+          "unit": "ms"
+        },
+        "oom_kills": {
+          "total": 0
+        },
+        "pages_per_min": {
+          "median": 56.034245305455315,
+          "min": 55.48883431622634,
+          "max": 56.292772441339366,
+          "n": 5,
+          "unit": "pages/min"
+        },
+        "peak_anon_mb": {
+          "median": 2218.46875,
+          "min": 1955.54296875,
+          "max": 2298.7265625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_kernel_mb": {
+          "median": 2965.3515625,
+          "min": 2795.8671875,
+          "max": 3047.79296875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_mb": {
+          "median": 2943.4609375,
+          "min": 2756.70703125,
+          "max": 3018.51171875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "success_rate": {
+          "median": 0.78,
+          "min": 0.78,
+          "max": 0.78,
+          "n": 5,
+          "unit": "ratio"
+        }
+      },
+      "liveSuccessRate": {
+        "median": 0.82,
+        "min": 0.82,
+        "max": 0.82,
+        "n": 1,
+        "unit": "ratio"
+      },
+      "failureReasons": {
+        "crawl failed: Blocked by anti-bot protection: Structural: mi": 2,
+        "crawl failed: Unexpected error in _crawl_web at line 799 in ": 1,
+        "marker missing": 74,
+        "too short": 33
+      },
+      "byGroup": {
+        "hard": {
+          "pages": 10,
+          "successes": {
+            "median": 8,
+            "min": 8,
+            "max": 8,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "js": {
+          "pages": 26,
+          "successes": {
+            "median": 9,
+            "min": 9,
+            "max": 9,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "large": {
+          "pages": 15,
+          "successes": {
+            "median": 15,
+            "min": 15,
+            "max": 15,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "static": {
+          "pages": 49,
+          "successes": {
+            "median": 46,
+            "min": 46,
+            "max": 46,
+            "n": 5,
+            "unit": "pages"
+          }
+        }
+      }
+    },
+    {
+      "id": "jina",
+      "label": "Jina Reader (open-source)",
+      "status": "oom",
+      "runsCompleted": 5,
+      "runsTotal": 5,
+      "images": [
+        {
+          "ref": "ghcr.io/jina-ai/reader@sha256:9d045800ffa1bc95021cd4836899bd08cb2dcf343f65e60734ff2f274bd77f3e",
+          "id": "sha256:9d045800ffa1bc95021cd4836899bd08cb2dcf343f65e60734ff2f274bd77f3e",
+          "sizeBytes": 5565660816,
+          "digest": "ghcr.io/jina-ai/reader@sha256:9d045800ffa1bc95021cd4836899bd08cb2dcf343f65e60734ff2f274bd77f3e"
+        }
+      ],
+      "metrics": {
+        "cold_start_s": {
+          "median": 3.30927019,
+          "min": 3.258968664,
+          "max": 3.336101383,
+          "n": 5,
+          "unit": "s"
+        },
+        "cpu_seconds": {
+          "median": 133.685224,
+          "min": 55.749932,
+          "max": 535.757606,
+          "n": 5,
+          "unit": "s"
+        },
+        "disk_mb": {
+          "unit": "MB",
+          "value": 5565.660816
+        },
+        "idle_anon_after_mb": {
+          "median": 0.27734375,
+          "min": 0.26171875,
+          "max": 0.3671875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_anon_boot_mb": {
+          "median": 523.68359375,
+          "min": 520.12109375,
+          "max": 542.28125,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_after_mb": {
+          "median": 186.66015625,
+          "min": 147.859375,
+          "max": 247.48046875,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "idle_ram_boot_mb": {
+          "median": 1240.60546875,
+          "min": 1161.5703125,
+          "max": 1389.984375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "latency_p50_ms": {
+          "median": 7332,
+          "min": 1020,
+          "max": 54816,
+          "n": 5,
+          "unit": "ms"
+        },
+        "latency_p95_ms": {
+          "median": 28331,
+          "min": 15988,
+          "max": 60017,
+          "n": 5,
+          "unit": "ms"
+        },
+        "oom_kills": {
+          "total": 8
+        },
+        "pages_per_min": {
+          "median": 23.101847551229984,
+          "min": 5.426457298504212,
+          "max": 42.168871704904994,
+          "n": 5,
+          "unit": "pages/min"
+        },
+        "peak_anon_mb": {
+          "median": 5727.12109375,
+          "min": 5679.15234375,
+          "max": 5837.4140625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_kernel_mb": {
+          "median": 6145.15234375,
+          "min": 6142.9921875,
+          "max": 6145.3984375,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "peak_ram_mb": {
+          "median": 6143.11328125,
+          "min": 6142.484375,
+          "max": 6143.6640625,
+          "n": 5,
+          "unit": "MiB"
+        },
+        "success_rate": {
+          "median": 0.24,
+          "min": 0.2,
+          "max": 0.27,
+          "n": 5,
+          "unit": "ratio"
+        }
+      },
+      "liveSuccessRate": {
+        "median": 0.16,
+        "min": 0.16,
+        "max": 0.16,
+        "n": 1,
+        "unit": "ratio"
+      },
+      "failureReasons": {
+        "Get \"http://tool:8081/http://angular--dev.bench.test/overvie": 5,
+        "Get \"http://tool:8081/http://bundlephobia--com.bench.test/pa": 9,
+        "Get \"http://tool:8081/http://cdnjs--com.bench.test/libraries": 5,
+        "Get \"http://tool:8081/http://crates--io.bench.test/crates/cl": 5,
+        "Get \"http://tool:8081/http://crates--io.bench.test/crates/se": 5,
+        "Get \"http://tool:8081/http://crates--io.bench.test/crates/to": 4,
+        "Get \"http://tool:8081/http://curl--se.bench.test/docs/httpsc": 5,
+        "Get \"http://tool:8081/http://danluu--com.bench.test/input-la": 5,
+        "Get \"http://tool:8081/http://developer--apple--com.bench.tes": 10,
+        "Get \"http://tool:8081/http://developer--chrome--com.bench.te": 5,
+        "Get \"http://tool:8081/http://developer--mozilla--org.bench.t": 5,
+        "Get \"http://tool:8081/http://doc--rust-lang--org.bench.test/": 4,
+        "Get \"http://tool:8081/http://docs--docker--com.bench.test/en": 1,
+        "Get \"http://tool:8081/http://docs--kernel--org.bench.test/ad": 5,
+        "Get \"http://tool:8081/http://docs--oracle--com.bench.test/en": 5,
+        "Get \"http://tool:8081/http://docs--python--org.bench.test/3/": 7,
+        "Get \"http://tool:8081/http://eloquentjavascript--net.bench.t": 5,
+        "Get \"http://tool:8081/http://en--wikipedia--org.bench.test/w": 5,
+        "Get \"http://tool:8081/http://en--wikisource--org.bench.test/": 2,
+        "Get \"http://tool:8081/http://hn--algolia--com.bench.test/?q=": 15,
+        "Get \"http://tool:8081/http://html--spec--whatwg--org.bench.t": 10,
+        "Get \"http://tool:8081/http://jvns--ca.bench.test/blog/2016/1": 2,
+        "Get \"http://tool:8081/http://kubernetes--io.bench.test/docs/": 5,
+        "Get \"http://tool:8081/http://lobste--rs.bench.test/\": contex": 2,
+        "Get \"http://tool:8081/http://lobste--rs.bench.test/\": dial t": 3,
+        "Get \"http://tool:8081/http://material--angular--io.bench.tes": 15,
+        "Get \"http://tool:8081/http://metacpan--org.bench.test/pod/Mo": 1,
+        "Get \"http://tool:8081/http://news--ycombinator--com.bench.te": 3,
+        "Get \"http://tool:8081/http://nextjs--org.bench.test/docs\": c": 2,
+        "Get \"http://tool:8081/http://nextjs--org.bench.test/docs\": d": 3,
+        "Get \"http://tool:8081/http://nginx--org.bench.test/en/docs/h": 5,
+        "Get \"http://tool:8081/http://paulgraham--com.bench.test/arti": 5,
+        "Get \"http://tool:8081/http://pypi--org.bench.test/project/re": 5,
+        "Get \"http://tool:8081/http://quotes--toscrape--com.bench.tes": 10,
+        "Get \"http://tool:8081/http://react--dev.bench.test/learn\": c": 2,
+        "Get \"http://tool:8081/http://react--dev.bench.test/learn\": d": 3,
+        "Get \"http://tool:8081/http://sandbox--oxylabs--io.bench.test": 4,
+        "Get \"http://tool:8081/http://simple--wikipedia--org.bench.te": 5,
+        "Get \"http://tool:8081/http://tc39--es.bench.test/ecma262/\": ": 5,
+        "Get \"http://tool:8081/http://text--npr--org.bench.test/\": co": 2,
+        "Get \"http://tool:8081/http://text--npr--org.bench.test/\": di": 3,
+        "Get \"http://tool:8081/http://the-internet--herokuapp--com.be": 2,
+        "Get \"http://tool:8081/http://vuejs--org.bench.test/guide/int": 5,
+        "Get \"http://tool:8081/http://web--dev.bench.test/articles/vi": 2,
+        "Get \"http://tool:8081/http://www--bbc--com.bench.test/news\":": 5,
+        "Get \"http://tool:8081/http://www--chartjs--org.bench.test/do": 5,
+        "Get \"http://tool:8081/http://www--espn--com.bench.test/\": co": 2,
+        "Get \"http://tool:8081/http://www--espn--com.bench.test/\": di": 3,
+        "Get \"http://tool:8081/http://www--gutenberg--org.bench.test/": 2,
+        "Get \"http://tool:8081/http://www--iana--org.bench.test/domai": 5,
+        "Get \"http://tool:8081/http://www--nasa--gov.bench.test/missi": 5,
+        "Get \"http://tool:8081/http://www--nbcnews--com.bench.test/\":": 2,
+        "Get \"http://tool:8081/http://www--postgresql--org.bench.test": 5,
+        "Get \"http://tool:8081/http://www--rfc-editor--org.bench.test": 10,
+        "Get \"http://tool:8081/http://www--scrapingcourse--com.bench.": 2,
+        "Get \"http://tool:8081/http://www--sqlite--org.bench.test/whe": 2,
+        "Get \"http://tool:8081/http://www--w3--org.bench.test/TR/CSS2": 5,
+        "Get \"http://tool:8081/http://www--w3--org.bench.test/TR/css-": 3,
+        "http 422: {\"data\":null,\"cause\":{\"name\":\"TimeoutError\"},\"code": 25,
+        "marker missing": 86
+      },
+      "byGroup": {
+        "hard": {
+          "pages": 10,
+          "successes": {
+            "median": 3,
+            "min": 3,
+            "max": 3,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "js": {
+          "pages": 26,
+          "successes": {
+            "median": 2,
+            "min": 0,
+            "max": 2,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "large": {
+          "pages": 15,
+          "successes": {
+            "median": 4,
+            "min": 4,
+            "max": 6,
+            "n": 5,
+            "unit": "pages"
+          }
+        },
+        "static": {
+          "pages": 49,
+          "successes": {
+            "median": 15,
+            "min": 11,
+            "max": 18,
+            "n": 5,
+            "unit": "pages"
+          }
+        }
+      }
+    }
+  ],
+  "schema": "webtile-scrape-bench/1",
+  "tier": "bench"
+}
