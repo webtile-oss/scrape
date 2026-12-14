@@ -738,6 +738,9 @@ func removeSetupFolder(stderr io.Writer, dir string) {
 // commandStep returns the step that runs args with the tool at bin, in the empty folder. verb is "add" or "remove". Its
 // show text names the tool as the user types it.
 func (r setupRun) commandStep(tool setupTool, bin, verb string, args []string) setupStep {
+	if verb == "add" && tool.verifiedAdd {
+		return r.verifiedAddStep(tool, bin, args)
+	}
 	return setupStep{
 		show: quoteCommand(append([]string{tool.bin}, args...)),
 		run: func(ctx context.Context) error {
@@ -756,6 +759,36 @@ func (r setupRun) commandStep(tool setupTool, bin, verb string, args []string) s
 				return res.describe(fmt.Sprintf("%s exited with status %d", tool.bin, res.exitCode))
 			}
 			return nil
+		},
+	}
+}
+
+// verifiedAddStep runs "add" for opencode, whose global config other installed copies also read: opencode 2 writes
+// mcp.servers, which opencode 1 releases before 1.18 reject. It snapshots the global config files, runs the add, checks
+// the result with every copy of opencode on the machine, and restores the files when the add fails or a copy cannot read
+// the result.
+func (r setupRun) verifiedAddStep(tool setupTool, bin string, args []string) setupStep {
+	return setupStep{
+		show: quoteCommand(append([]string{tool.bin}, args...)),
+		run: func(ctx context.Context) error {
+			snaps, err := snapshotFiles(opencodeConfigFiles(r.env))
+			if err != nil {
+				return fmt.Errorf("back up the %s config before adding: %w", tool.bin, err)
+			}
+			res, err := runSetupTool(ctx, r.isolated, bin, args)
+			if err == nil && res.exitCode != 0 {
+				err = res.describe(fmt.Sprintf("%s exited with status %d", tool.bin, res.exitCode))
+			}
+			if err == nil {
+				err = verifyOpencodeReaders(ctx, r.isolated, opencodeBinaries(r.env, bin))
+			}
+			if err == nil {
+				return nil
+			}
+			if rerr := restoreFiles(snaps); rerr != nil {
+				return errors.Join(err, fmt.Errorf("restoring the %s config also failed: %w", tool.bin, rerr))
+			}
+			return fmt.Errorf("%w (setup restored the previous %s config)", err, tool.bin)
 		},
 	}
 }

@@ -55,6 +55,9 @@ type setupTool struct {
 	cursorFallback bool
 	// next is the step that the user takes after the tool is connected.
 	next string
+	// verifiedAdd snapshots the tool's global config files before "add", checks the result afterwards with every copy
+	// of the tool on the machine, and restores the files when the add fails or one of them cannot read the result.
+	verifiedAdd bool
 }
 
 // setupPresence is what the output of a tool's list or get command says about the webtile-scrape server.
@@ -141,12 +144,14 @@ var setupTools = []setupTool{
 		addArgs: func(command string) []string {
 			return []string{"mcp", "add", setupServerName, "--global", "--", command, setupMCPArg}
 		},
-		checkArgs:    []string{"mcp", "list"},
-		present:      textPresent,
-		listName:     "server list",
+		// "opencode mcp list" can miss a server that was just added; the parsed config is reliable.
+		checkArgs:    opencodeConfigArgs(opencodeMinMajor),
+		present:      opencodePresent,
+		listName:     "config",
 		manualRemove: fmt.Sprintf("delete the %q key from the \"servers\" object under \"mcp\" in ~/.config/opencode/opencode.json (or opencode.jsonc, whichever holds it); opencode has no remove command", setupServerName),
 		gate:         opencodeGate,
 		next:         "restart opencode",
+		verifiedAdd:  true,
 	},
 }
 
@@ -308,13 +313,6 @@ func claudePresent(res setupResult) (setupPresence, error) {
 		return setupPresence{registered: true}, nil
 	}
 	return setupPresence{otherScope: strings.ToLower(match[1])}, nil
-}
-
-// textPresent reports whether a text server list names the webtile-scrape server, as textServerListed does, in the form of
-// setupPresence.
-func textPresent(res setupResult) (setupPresence, error) {
-	listed, err := textServerListed(res)
-	return setupPresence{registered: listed}, err
 }
 
 // textServerListed reports whether a text server list has a line that starts with the webtile-scrape server name. Leading

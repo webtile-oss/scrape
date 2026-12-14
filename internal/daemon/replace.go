@@ -16,7 +16,7 @@ import (
 	"github.com/webtile-oss/scrape/internal/update"
 )
 
-// shutdownPath is the route that asks a daemon (0.1.1 and newer) to exit gracefully.
+// shutdownPath is the route that asks a daemon to exit gracefully; earlier builds do not have it.
 const shutdownPath = "/v1/daemon/shutdown"
 
 // Timeouts for stopping a daemon. stopGraceTimeout covers the daemon's 15 second drain plus margin.
@@ -31,7 +31,7 @@ var (
 // Live is what a daemon reports on its liveness route.
 type Live struct {
 	Version string `json:"version"`
-	// AutoStarted is reported by daemons from 0.1.1 on. Older daemons leave it false.
+	// AutoStarted is reported by daemons that know it; earlier builds leave it false.
 	AutoStarted bool `json:"autoStarted"`
 }
 
@@ -90,7 +90,7 @@ type Decision struct {
 }
 
 // Decide chooses what a binary at binaryVersion does with a daemon reporting live on socketPath (empty for
-// TCP). A daemon counts as auto-started when it says so, or, for 0.1.0 daemons that do not report it, when
+// TCP). A daemon counts as auto-started when it says so, or, for earlier builds that do not report it, when
 // its command line (read through the Unix socket peer credentials) carries --auto-started.
 func Decide(live Live, socketPath, binaryVersion string) Decision {
 	d := Decision{Action: ActionAttach, DaemonVersion: live.Version, BinaryVersion: binaryVersion}
@@ -198,7 +198,7 @@ type StopResult struct {
 }
 
 // StopDaemon stops the daemon that opts name and waits until its process has exited. It first sends a shutdown
-// request; a daemon without that route (0.1.0) is sent SIGTERM through the Unix socket peer credentials (same user
+// request; a daemon without that route (an earlier build) is sent SIGTERM through the Unix socket peer credentials (same user
 // only), and SIGKILL when it does not exit in time. A daemon that does not answer is reported as not running.
 func StopDaemon(ctx context.Context, opts EnsureOptions) (StopResult, error) {
 	opts = opts.withDefaults()

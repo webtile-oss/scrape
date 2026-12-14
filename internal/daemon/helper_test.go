@@ -22,7 +22,7 @@ import (
 const daemonHelperEnv = "WEBTILE_SCRAPE_DAEMON_TEST_HELPER"
 
 // daemonHelperVersionEnv overrides the version that the helper daemon reports ("helper" by default), and
-// daemonHelperOldEnv=1 makes it behave like a 0.1.0 daemon: no shutdown route and no autoStarted field.
+// daemonHelperOldEnv=1 makes it behave like an earlier build: no shutdown route and no autoStarted field.
 const (
 	daemonHelperVersionEnv = "WEBTILE_SCRAPE_DAEMON_TEST_VERSION"
 	daemonHelperOldEnv     = "WEBTILE_SCRAPE_DAEMON_TEST_OLD"

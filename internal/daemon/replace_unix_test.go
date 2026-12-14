@@ -141,7 +141,7 @@ func TestEnsureRunningReplacesOutdatedAutoStartedDaemon(t *testing.T) {
 		old  bool
 	}{
 		{"shutdown request", false},
-		{"sigterm for 0.1.0 daemons", true},
+		{"sigterm for earlier builds", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCache(t)

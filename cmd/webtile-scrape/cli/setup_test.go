@@ -154,11 +154,13 @@ exit 2
   --version) echo "$FAKE_OPENCODE_VERSION"; exit 0 ;;
 esac
 case "$1 $2" in
-  "mcp list")
-    if [ "$registered" = 1 ]; then echo "✓ webtile-scrape  connected"; else echo "No MCP servers configured."; fi
+  "debug config")
+    if [ -n "$FAKE_OPENCODE_REJECT" ]; then echo "$FAKE_OPENCODE_REJECT" >&2; exit 1; fi
+    if [ "$registered" = 1 ]; then echo '[{"type":"document","path":"x","info":{"mcp":{"servers":{"webtile-scrape":{"type":"local"}}}}}]'; else echo '[{"type":"directory","path":"x"}]'; fi
     exit 0 ;;
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
+    if [ -n "$FAKE_OPENCODE_CONFIG" ]; then printf '{"mcp":{"servers":{"webtile-scrape":{"type":"local"}}}}' > "$FAKE_OPENCODE_CONFIG"; fi
     echo "Added MCP server webtile"; exit 0 ;;
 esac
 echo "NAME: unexpected arguments: $*" >&2
@@ -1438,5 +1440,43 @@ func TestSetupRemovesIsolatedFolderAfterRun(t *testing.T) {
 				t.Fatalf("unexpected leftover entries in %q: %v", parent, entries)
 			}
 		})
+	}
+}
+
+// TestSetupOpencodeRestoresConfigWhenAnotherCopyRejectsIt covers a machine with opencode 2 on PATH and an older opencode 1
+// in ~/.opencode/bin that rejects mcp.servers: setup must restore the previous config and name the copy that failed.
+func TestSetupOpencodeRestoresConfigWhenAnotherCopyRejectsIt(t *testing.T) {
+	f := newSetupFixture(t, "opencode")
+	cfg := filepath.Join(f.home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"provider":{}}`
+	if err := os.WriteFile(cfg, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_OPENCODE_CONFIG", cfg)
+	oldCopy := filepath.Join(f.home, ".opencode", "bin", "opencode")
+	if err := os.MkdirAll(filepath.Dir(oldCopy), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	old := "#!/bin/sh\ncase \"$1\" in --version) echo 1.0.180; exit 0 ;; debug) echo 'Error: Config file is invalid' >&2; echo 'Invalid input mcp.servers.type' >&2; exit 1 ;; esac\nexit 2\n"
+	if err := os.WriteFile(oldCopy, []byte(old), 0o755); err != nil { //nolint:gosec // G306: a fake tool must be executable.
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := f.run(f.env(), "--yes", "--harness", "opencode")
+	if code == 0 {
+		t.Fatalf("setup must fail when a copy of opencode cannot read the config; stdout=%s", stdout)
+	}
+	got, err := os.ReadFile(cfg) //nolint:gosec // G304: the test's own file.
+	if err != nil || string(got) != original {
+		t.Fatalf("config after rollback = %q, %v; want the original %q", got, err, original)
+	}
+	all := stdout + stderr
+	for _, want := range []string{"opencode 1.0.180 at " + oldCopy, "Invalid input mcp.servers.type", "restored the previous opencode config"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("output is missing %q:\n%s", want, all)
+		}
 	}
 }
