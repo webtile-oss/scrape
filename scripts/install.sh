@@ -242,6 +242,61 @@ INSTALL_TMP=""
 
 printf 'installed webtile-scrape %s to %s/webtile-scrape\n' "$VERSION" "$INSTALL_DIR"
 
+# list_serve_pids prints this user's "<DEST> serve" process ids: with "auto" those a client started on demand
+# (serve --auto-started), with "explicit" the others.
+list_serve_pids() {
+  ps -u "$(id -u)" -o pid=,args= 2>/dev/null | awk -v target="$DEST" -v mode="$1" '
+    {
+      pid = $1
+      line = $0
+      sub(/^[ \t]*[0-9]+[ \t]+/, "", line)
+      if (substr(line, 1, length(target)) != target) {
+        next
+      }
+      rest = substr(line, length(target) + 1)
+      if (rest !~ /^[ \t]+serve([ \t]|$)/) {
+        next
+      }
+      auto = (rest ~ /[ \t]--auto-started(=true)?([ \t]|$)/)
+      if ((mode == "auto" && auto) || (mode == "explicit" && !auto)) {
+        print pid
+      }
+    }
+  ' || true
+}
+
+# Auto-started daemons keep serving the old build until they exit, so stop them; the next use starts the new
+# version. An active webtile-scrape.service user unit is restarted instead (a SIGTERM exit would leave it
+# stopped under Restart=on-failure), and any other explicitly started serve is left running with a note.
+STOPPED=0
+for pid in $(list_serve_pids auto); do
+  if kill -TERM "$pid" 2>/dev/null; then
+    STOPPED=$((STOPPED + 1))
+  fi
+done
+if [ "$STOPPED" -gt 0 ]; then
+  printf 'stopped %s running webtile-scrape daemon process(es) from the previous version; the next use starts %s\n' "$STOPPED" "$VERSION"
+fi
+# unit_runs_dest reports whether the webtile-scrape.service user unit is active and runs DEST, so an install into
+# another directory never restarts it.
+unit_runs_dest() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user is-active --quiet webtile-scrape.service 2>/dev/null || return 1
+  systemctl --user show -p ExecStart --value webtile-scrape.service 2>/dev/null | grep -qF "path=$DEST "
+}
+if unit_runs_dest; then
+  if systemctl --user try-restart webtile-scrape.service 2>/dev/null; then
+    printf 'restarted the webtile-scrape.service user unit so it runs %s\n' "$VERSION"
+  else
+    printf 'note: could not restart webtile-scrape.service; run "systemctl --user restart webtile-scrape.service"\n'
+  fi
+else
+  EXPLICIT=$(list_serve_pids explicit | tr '\n' ' ')
+  if [ -n "$EXPLICIT" ]; then
+    printf 'note: an explicitly started "webtile-scrape serve" (pid %s) still runs the previous version; restart it to use %s\n' "${EXPLICIT% }" "$VERSION"
+  fi
+fi
+
 # shell_profile sets PROFILE_FILE and PATH_LINE: the file that the user's login shell reads, and the line that puts
 # INSTALL_DIR on PATH in that shell. PATH_LINE carries a marker comment so that the line is recognizable later.
 shell_profile() {

@@ -183,6 +183,21 @@
                 throw "$dest is owned by Scoop; upgrade with: scoop update webtile-scrape, or set FORCE=1"
             }
             New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+            # A daemon left running keeps serving the old build, so stop every serve of this binary while its path still
+            # matches; Windows cannot replace the in-use exe otherwise. The next use starts the new version.
+            if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                try {
+                    $resolved = [System.IO.Path]::GetFullPath($dest)
+                    foreach ($cp in @(Get-CimInstance Win32_Process -Filter "Name = 'webtile-scrape.exe'" -ErrorAction Stop)) {
+                        if (([string]$cp.ExecutablePath -ieq $resolved) -and ([string]$cp.CommandLine -match '\bserve\b')) {
+                            Stop-Process -Id ([int]$cp.ProcessId) -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+                catch {
+                    # Process inspection is unavailable; the next client start replaces an outdated auto-started daemon.
+                }
+            }
             Install-WebtileScrapeBinary $binary $dest
         }
         finally {

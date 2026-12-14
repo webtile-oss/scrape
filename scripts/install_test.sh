@@ -48,7 +48,13 @@ rm_file() {
   fi
 }
 
+UPGRADE_PIDS=""
+
 cleanup() {
+  for pid in $UPGRADE_PIDS; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
   if [ -n "$SERVER_PID" ]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -87,7 +93,10 @@ cleanup() {
     "$WORK/setup/tools/claude" \
     "$WORK/setup/calls.log" \
     "$WORK/setup/home/.bashrc" \
-    "$WORK/out.log"
+    "$WORK/out.log" \
+    "$WORK/bin_upgrade/webtile-scrape" \
+    "$WORK/upgrade_stub/main.go" \
+    "$WORK/upgrade_stub/webtile-scrape"
   do
     rm_file "$f"
   done
@@ -115,6 +124,8 @@ cleanup() {
     "$WORK/bin_fail" \
     "$WORK/bin_plain" \
     "$WORK/bin_onpath" \
+    "$WORK/bin_upgrade" \
+    "$WORK/upgrade_stub" \
     "$WORK/xdg-runtime" \
     "$WORK/setup/tools" \
     "$WORK/setup/home" \
@@ -434,5 +445,50 @@ if env NO_SETUP=1 VERSION="$VER" BASE_URL="$BASE/release" INSTALL_DIR="$WORK/bin
 fi
 grep -qF 'cannot be used together' "$WORK/out.log" || fail "case (m) missing contradiction error: $(cat "$WORK/out.log")"
 [ ! -e "$WORK/bin_refused/webtile-scrape" ] || fail "case (m) installed before refusing the flags"
+
+# Case (n): installing over a binary stops its auto-started daemon (the update takes effect on the next use) and
+# leaves an explicitly started serve running with a note. A stub with the module marker stands in for the old binary.
+mkdir -p "$WORK/upgrade_stub" "$WORK/bin_upgrade"
+cat > "$WORK/upgrade_stub/main.go" <<'GOEOF'
+package main
+
+import (
+	"os"
+	"time"
+)
+
+var marker = "github.com/webtile-oss/scrape"
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		time.Sleep(30 * time.Second)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "marker" {
+		println(marker)
+	}
+}
+GOEOF
+CGO_ENABLED=0 go build -o "$WORK/bin_upgrade/webtile-scrape" "$WORK/upgrade_stub/main.go"
+"$WORK/bin_upgrade/webtile-scrape" serve --auto-started --socket "$WORK/xdg-runtime/up.sock" --listen off >/dev/null 2>&1 &
+AUTO_PID=$!
+"$WORK/bin_upgrade/webtile-scrape" serve --listen 127.0.0.1:4298 >/dev/null 2>&1 &
+EXPLICIT_PID=$!
+UPGRADE_PIDS="$AUTO_PID $EXPLICIT_PID"
+sleep 0.1
+env NO_SETUP=1 VERSION="$VER" BASE_URL="$BASE/release" INSTALL_DIR="$WORK/bin_upgrade" sh "$INSTALL_SCRIPT" > "$WORK/out.log" 2>&1 \
+  || fail "case (n) upgrade install failed: $(cat "$WORK/out.log")"
+grep -qF 'stopped 1 running webtile-scrape daemon process(es) from the previous version' "$WORK/out.log" \
+  || fail "case (n) missing stop notice: $(cat "$WORK/out.log")"
+i=0
+while [ "$i" -lt 20 ] && kill -0 "$AUTO_PID" 2>/dev/null; do
+  sleep 0.05
+  i=$((i + 1))
+done
+if kill -0 "$AUTO_PID" 2>/dev/null; then
+  fail "case (n) install did not stop the auto-started daemon"
+fi
+kill -0 "$EXPLICIT_PID" 2>/dev/null || fail "case (n) install stopped an explicitly started serve"
+grep -qF "note: an explicitly started \"webtile-scrape serve\" (pid $EXPLICIT_PID) still runs the previous version" "$WORK/out.log" \
+  || fail "case (n) missing explicit-serve note: $(cat "$WORK/out.log")"
 
 echo "install_test.sh: ALL CASES PASSED"
