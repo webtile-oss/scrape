@@ -341,6 +341,58 @@ func TestMCPStdioOverDaemon(t *testing.T) {
 	requireOnlyJSONRPCFrames(t, stdout.String())
 }
 
+// TestMCPReportsAttachFailureInToolResults checks that the server keeps serving when the daemon cannot be started: the
+// tools are listed, a tool call returns the start failure as its error text (what the harness shows), and a later call
+// attaches once the daemon can start.
+func TestMCPReportsAttachFailureInToolResults(t *testing.T) {
+	isolateMCPRuntime(t)
+	sock := mcpSocketPath(t)
+	svc := &mcpFakeService{}
+	var fail atomic.Bool
+	fail.Store(true)
+	withMCPSpawn(t, func(ctx context.Context, _ string, _ []string, _ []string, _ string) error {
+		if fail.Load() {
+			return errors.New("no such binary")
+		}
+		return startMCPDaemon(ctx, t, sock, svc)
+	})
+
+	stdinR, stdinW := io.Pipe()
+	stdoutR, stdoutW := io.Pipe()
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- executeMCP(t.Context(), []string{"--socket", sock}, mcpGetenv(nil), stdinR, stdoutW, &stderr)
+		_ = stdoutW.Close()
+	}()
+
+	session := connectMCP(t, stdinW, stdoutR)
+	requireToolNames(t, session)
+	call := func() *mcp.CallToolResult {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "scrape", Arguments: json.RawMessage(`{"url":"https://example.test/page"}`)})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		return res
+	}
+	res := call()
+	text, _ := res.Content[0].(*mcp.TextContent)
+	if !res.IsError || text == nil || !strings.Contains(text.Text, "cannot reach the shared webtile-scrape daemon") || !strings.Contains(text.Text, "no such binary") {
+		t.Fatalf("tool result = %+v, want an error naming the start failure", res.Content)
+	}
+
+	fail.Store(false)
+	if res := call(); res.IsError {
+		t.Fatalf("second call should attach once the daemon starts: %+v", res.Content)
+	}
+	_ = session.Close()
+	_ = stdinW.Close()
+	if code := waitMCPExit(t, done); code != exitOK {
+		t.Fatalf("exit code = %d; stderr: %s", code, stderr.String())
+	}
+}
+
 // waitMCPExit waits for the command to return and returns its exit code.
 func waitMCPExit(t *testing.T, done <-chan int) int {
 	t.Helper()
@@ -541,8 +593,8 @@ func TestMCPExitCodes(t *testing.T) {
 		})
 		var stdout, stderr bytes.Buffer
 		code := executeMCP(t.Context(), []string{"--socket", mcpSocketPath(t)}, mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
-		if code != exitFailure {
-			t.Errorf("exit code = %d, want %d; stderr: %s", code, exitFailure, stderr.String())
+		if code != exitOK {
+			t.Errorf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr.String())
 		}
 		if !strings.Contains(stderr.String(), "no such binary") {
 			t.Errorf("stderr %q does not carry the start failure", stderr.String())
@@ -929,8 +981,8 @@ func TestMCPPassesAuthTokenToStartedTCPDaemon(t *testing.T) {
 			})
 			var stdout, stderr bytes.Buffer
 			code := executeMCP(t.Context(), tt.args, mcpGetenv(tt.env), strings.NewReader(""), &stdout, &stderr)
-			if code != exitFailure {
-				t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitFailure, stderr.String())
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr.String())
 			}
 			if want := []string{mcpEnvAuthToken + "=" + token}; !reflect.DeepEqual(spawnedEnv, want) {
 				t.Errorf("spawned env = %q, want %q", spawnedEnv, want)
@@ -971,8 +1023,8 @@ func TestMCPSpawnsWithoutTokenEnvironment(t *testing.T) {
 			})
 			var stdout, stderr bytes.Buffer
 			code := executeMCP(t.Context(), tt.args(t), mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
-			if code != exitFailure {
-				t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitFailure, stderr.String())
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr.String())
 			}
 			if n := spawns.Load(); n != 1 {
 				t.Fatalf("spawns = %d, want 1", n)
@@ -1123,9 +1175,9 @@ func TestMCPStandaloneBadWGConfigExits2WithoutSecrets(t *testing.T) {
 }
 
 func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
-	const wantMismatchLine = `webtile-scrape: the running daemon uses egress "direct" but this command requires "wireguard"; stop it (systemctl --user stop webtile-scrape, or kill the serve process) or start it with --egress wireguard`
+	const wantMismatch = `the running daemon uses egress "direct" but this command requires "wireguard"; stop it (systemctl --user stop webtile-scrape, or kill the serve process) or start it with --egress wireguard`
 
-	t.Run("mismatch with --egress wireguard refuses exit 1", func(t *testing.T) {
+	t.Run("mismatch with --egress wireguard fails closed", func(t *testing.T) {
 		isolateMCPRuntime(t)
 		sock := mcpSocketPath(t)
 		if err := startMCPDaemon(t.Context(), t, sock, &mcpFakeService{readyDoc: service.Readiness{Ready: true, EgressMode: "direct"}}); err != nil {
@@ -1133,18 +1185,18 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		code := executeMCP(t.Context(), []string{"--socket", sock, "--egress", "wireguard"}, mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
-		if code != exitFailure {
-			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+		if code != exitOK {
+			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
 		if stdout.Len() != 0 {
 			t.Errorf("stdout = %q, want empty", stdout.String())
 		}
-		if !slices.Contains(strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"), wantMismatchLine) {
-			t.Fatalf("stderr = %q, want line %q", stderr.String(), wantMismatchLine)
+		if !strings.Contains(strings.ReplaceAll(stderr.String(), `\"`, `"`), wantMismatch) {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), wantMismatch)
 		}
 	})
 
-	t.Run("env-only WEBTILE_SCRAPE_EGRESS=wireguard refuses direct daemon exit 1", func(t *testing.T) {
+	t.Run("env-only WEBTILE_SCRAPE_EGRESS=wireguard fails closed against a direct daemon", func(t *testing.T) {
 		isolateMCPRuntime(t)
 		sock := mcpSocketPath(t)
 		if err := startMCPDaemon(t.Context(), t, sock, &mcpFakeService{readyDoc: service.Readiness{Ready: true, EgressMode: "direct"}}); err != nil {
@@ -1152,11 +1204,11 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		code := executeMCP(t.Context(), []string{"--socket", sock}, mcpGetenv(map[string]string{"WEBTILE_SCRAPE_EGRESS": "wireguard"}), strings.NewReader(""), &stdout, &stderr)
-		if code != exitFailure {
-			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+		if code != exitOK {
+			t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
-		if !slices.Contains(strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"), wantMismatchLine) {
-			t.Fatalf("stderr = %q, want line %q", stderr.String(), wantMismatchLine)
+		if !strings.Contains(strings.ReplaceAll(stderr.String(), `\"`, `"`), wantMismatch) {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), wantMismatch)
 		}
 	})
 
@@ -1192,7 +1244,7 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 		requireOnlyJSONRPCFrames(t, stdout.String())
 	})
 
-	t.Run("readiness query failure refuses exit 1", func(t *testing.T) {
+	t.Run("readiness query failure fails closed", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			handler http.HandlerFunc
@@ -1228,8 +1280,8 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 				}
 				var stdout, stderr bytes.Buffer
 				code := executeMCP(t.Context(), []string{"--socket", sock, "--egress", "wireguard"}, mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
-				if code != exitFailure {
-					t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitFailure, stderr.String())
+				if code != exitOK {
+					t.Fatalf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr.String())
 				}
 				if stdout.Len() != 0 {
 					t.Errorf("stdout = %q, want empty", stdout.String())
@@ -1314,8 +1366,8 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 		if code != exitFailure {
 			t.Fatalf("remote mismatch exit code = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
 		}
-		if !slices.Contains(strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"), wantMismatchLine) {
-			t.Fatalf("remote mismatch stderr = %q, want line %q", stderr.String(), wantMismatchLine)
+		if !slices.Contains(strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"), "webtile-scrape: "+wantMismatch) {
+			t.Fatalf("remote mismatch stderr = %q, want line %q", stderr.String(), "webtile-scrape: "+wantMismatch)
 		}
 
 		failAddr := startRemote(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

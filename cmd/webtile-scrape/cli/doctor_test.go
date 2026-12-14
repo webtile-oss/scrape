@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/webtile-oss/scrape/internal/config"
+	"github.com/webtile-oss/scrape/internal/daemon"
 )
 
 // healthyHost returns a doctorHost whose every check passes: 4 GiB available, a browser at /usr/bin/chromium that reports
@@ -730,6 +731,8 @@ func TestRunDoctorUsesRealHost(t *testing.T) {
 	host.daemonProbe = func() (daemonAnswer, bool) {
 		return daemonAnswer{version: "fake-version", where: "fake-socket"}, true
 	}
+	host.daemonInspect = nil
+	host.mcpStart = func() (int, error) { return 3, nil }
 	// The browser is pinned to a path that does not exist, so the real host never runs a browser binary here.
 	var stdout, stderr bytes.Buffer
 	code := runDoctorWith([]string{"--browser-bin", filepath.Join(t.TempDir(), "missing")}, host, &stdout, &stderr)
@@ -892,6 +895,57 @@ func TestDoctorEgress(t *testing.T) {
 		code, stdout, _ := runDoctorTest(t, []string{"--egress", "wireguard", "--wg-config", "/custom/wg.conf"}, host)
 		if code != 0 || !called || !strings.Contains(stdout, "OK egress: wireguard handshake ok (2ms) via vpn.example.com\n") {
 			t.Fatalf("code=%d called=%v stdout=%q, want fallback to egressProbe", code, called, stdout)
+		}
+	})
+}
+
+// TestDoctorDaemonVersionAndMCPChecks checks the daemon line for each version decision and the mcp line.
+func TestDoctorDaemonVersionAndMCPChecks(t *testing.T) {
+	t.Parallel()
+	up := daemonAnswer{version: "0.1.0", where: "/run/d.sock"}
+	replace := daemon.Status{Running: true, Version: "0.1.0", Endpoint: "/run/d.sock", Action: daemon.ActionReplace, Warning: "older; the next start replaces it"}
+
+	t.Run("outdated daemon replaced by the mcp check", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		host := doctorHost{daemonInspect: func() daemon.Status {
+			calls++
+			if calls == 1 {
+				return replace
+			}
+			return daemon.Status{Running: true, Version: "0.1.1", Endpoint: "/run/d.sock", Action: daemon.ActionAttach}
+		}, mcpStart: func() (int, error) { return 3, nil }}
+		d, m := checkDaemonAndMCP(up, true, host)
+		if d.status != statusOK || d.detail != "replaced outdated version 0.1.0; now running version 0.1.1 at /run/d.sock" {
+			t.Fatalf("daemon = %+v", d)
+		}
+		if m == nil || m.status != statusOK || !strings.Contains(m.detail, "served 3 tools") {
+			t.Fatalf("mcp = %+v", m)
+		}
+	})
+	t.Run("outdated daemon with --skip-mcp fails", func(t *testing.T) {
+		t.Parallel()
+		host := doctorHost{daemonInspect: func() daemon.Status { return replace }}
+		d, m := checkDaemonAndMCP(up, true, host)
+		if d.status != statusFail || m != nil {
+			t.Fatalf("daemon = %+v, mcp = %+v", d, m)
+		}
+	})
+	t.Run("kept daemon warns", func(t *testing.T) {
+		t.Parallel()
+		host := doctorHost{daemonInspect: func() daemon.Status {
+			return daemon.Status{Running: true, Version: "0.1.0", Endpoint: "/run/d.sock", Action: daemon.ActionKeepExplicit, Warning: "started explicitly"}
+		}}
+		if d, _ := checkDaemonAndMCP(up, true, host); d.status != statusWarn || !strings.Contains(d.detail, "started explicitly") {
+			t.Fatalf("daemon = %+v", d)
+		}
+	})
+	t.Run("mcp start failure fails", func(t *testing.T) {
+		t.Parallel()
+		host := doctorHost{mcpStart: func() (int, error) { return 0, errors.New("cannot reach the shared webtile-scrape daemon: boom") }}
+		_, m := checkDaemonAndMCP(daemonAnswer{}, false, host)
+		if m == nil || m.status != statusFail || !strings.Contains(m.detail, "boom") {
+			t.Fatalf("mcp = %+v", m)
 		}
 	})
 }

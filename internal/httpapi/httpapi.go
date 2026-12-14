@@ -26,6 +26,7 @@ const (
 	batchPath     = "/v1/batch"
 	mapPath       = "/v1/map"
 	mcpPath       = "/mcp"
+	shutdownPath  = "/v1/daemon/shutdown"
 
 	// requestGrace is added to a request's timeoutMs to form the deadline of its service call.
 	requestGrace = 10 * time.Second
@@ -60,6 +61,11 @@ type Config struct {
 	ExtraRoutes []Route
 	// Logger receives the panic records and the records of internal failures. Nil means slog.Default().
 	Logger *slog.Logger
+	// Shutdown, when set, serves POST /v1/daemon/shutdown: it answers 202 and then calls Shutdown so the daemon exits
+	// gracefully. A newer binary uses it to replace an outdated auto-started daemon. The route requires a JSON body, so a
+	// browser cannot reach it with a cross-site form post, and it sits behind the same Host and Bearer checks as the
+	// other routes.
+	Shutdown func()
 }
 
 // NewHandler returns the HTTP handler for cfg. The middleware runs in this order: panic recovery, the Host check when
@@ -73,6 +79,9 @@ func NewHandler(cfg Config) http.Handler {
 	h.routes = make(map[string]route, 6+len(cfg.ExtraRoutes))
 	h.mountRoutes(h.coreRoutes())
 	h.mountRoutes(h.scrapeRoutes())
+	if cfg.Shutdown != nil {
+		h.mountRoutes([]Route{{Path: shutdownPath, Method: http.MethodPost, Handler: h.shutdownHandler(cfg.Shutdown)}})
+	}
 	h.mountRoutes(cfg.ExtraRoutes)
 
 	var next http.Handler = h
@@ -192,6 +201,21 @@ func (h *handler) serveMCP(w http.ResponseWriter, r *http.Request) {
 // liveness answers with the health document of the service.
 func (h *handler) liveness(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, r, http.StatusOK, h.svc.Health())
+}
+
+// shutdownHandler answers a JSON shutdown request with 202 and then calls stop.
+func (h *handler) shutdownHandler(stop func()) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct{}
+		if !h.readJSON(w, r, &req) {
+			return
+		}
+		h.logger.InfoContext(r.Context(), "daemon shutdown requested")
+		h.writeJSON(w, r, http.StatusAccepted, struct {
+			Status string `json:"status"`
+		}{Status: "stopping"})
+		stop()
+	}
 }
 
 // readiness answers 200 when the service is ready and 503 otherwise.

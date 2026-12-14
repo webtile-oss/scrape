@@ -71,6 +71,10 @@ type doctorHost struct {
 	daemonProbe func() (daemonAnswer, bool)
 	// egressProbe probes the configured outbound egress route. Defaults to probeEgress.
 	egressProbe func(context.Context, config.Config) egressProbeResult
+	// daemonInspect reports the running daemon's version decision. Nil skips that part of the daemon check.
+	daemonInspect func() daemon.Status
+	// mcpStart starts "<binary> mcp" as a harness does and calls a tool that needs the daemon. Nil skips the mcp check.
+	mcpStart func() (int, error)
 }
 
 // defaultDoctorHost returns a doctorHost backed by the real host.
@@ -94,6 +98,8 @@ func defaultDoctorHost() doctorHost {
 		isBlockedIP:    netutil.IsBlockedIP,
 		daemonProbe:    probeDaemon,
 		egressProbe:    probeEgress,
+		daemonInspect:  inspectDefaultDaemon,
+		mcpStart:       checkMCPStart,
 	}
 }
 
@@ -170,6 +176,7 @@ func runDoctorWith(args []string, host doctorHost, stdout, stderr io.Writer) int
 		fs.PrintDefaults()
 	}
 	shared := bindGlobalFlags(fs)
+	skipMCP := fs.Bool("skip-mcp", false, "do not start \"webtile-scrape mcp\" to check that it serves tools (that check can start or replace the daemon)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -188,6 +195,9 @@ func runDoctorWith(args []string, host doctorHost, stdout, stderr io.Writer) int
 		return exitUsage
 	}
 
+	if *skipMCP {
+		host.mcpStart = nil
+	}
 	results := doctorChecks(cfg, host)
 	failed := false
 	for _, r := range results {
@@ -205,7 +215,7 @@ func runDoctorWith(args []string, host doctorHost, stdout, stderr io.Writer) int
 // doctorChecks runs every doctor check for cfg against host, in output order.
 func doctorChecks(cfg config.Config, host doctorHost) []checkResult {
 	daemonAns, daemonUp := host.daemonProbe()
-	return []checkResult{
+	results := []checkResult{
 		checkGoRuntime(cfg, host),
 		checkHostMemory(cfg, host),
 		checkBrowserBinary(cfg, host),
@@ -213,8 +223,51 @@ func doctorChecks(cfg config.Config, host doctorHost) []checkResult {
 		checkSSRFGuard(host),
 		checkAllowPrivate(cfg),
 		checkEgress(cfg, host, daemonAns, daemonUp),
-		checkDaemon(daemonAns, daemonUp),
-		checkUpdateCheck(cfg),
+	}
+	daemonResult, mcpResult := checkDaemonAndMCP(daemonAns, daemonUp, host)
+	results = append(results, daemonResult)
+	if mcpResult != nil {
+		results = append(results, *mcpResult)
+	}
+	return append(results, checkUpdateCheck(cfg))
+}
+
+// checkDaemonAndMCP reports the running daemon, including the version decision when host can inspect it, and then the mcp
+// start check. An outdated auto-started daemon fails until the mcp check replaces it; a kept daemon only warns.
+func checkDaemonAndMCP(answer daemonAnswer, up bool, host doctorHost) (checkResult, *checkResult) {
+	result := checkDaemon(answer, up)
+	var before daemon.Status
+	if up && host.daemonInspect != nil {
+		before = host.daemonInspect()
+		result = checkDaemonStatus(before, result)
+	}
+	if host.mcpStart == nil {
+		return result, nil
+	}
+	tools, err := host.mcpStart()
+	if err != nil {
+		mcpResult := checkResult{status: statusFail, label: "mcp", detail: fmt.Sprintf("\"webtile-scrape mcp\" did not serve tools: %v", err)}
+		return result, &mcpResult
+	}
+	mcpResult := checkResult{status: statusOK, label: "mcp", detail: fmt.Sprintf("\"webtile-scrape mcp\" started and served %d tools", tools)}
+	if before.Action == daemon.ActionReplace && host.daemonInspect != nil {
+		if after := host.daemonInspect(); after.Running && after.Action != daemon.ActionReplace && after.Version != before.Version {
+			result = checkResult{status: statusOK, label: "daemon", detail: fmt.Sprintf("replaced outdated version %s; now running version %s at %s", before.Version, after.Version, after.Endpoint)}
+		}
+	}
+	return result, &mcpResult
+}
+
+// checkDaemonStatus turns the version decision for a running daemon into a check result; fallback is used when the
+// daemon has no version difference.
+func checkDaemonStatus(st daemon.Status, fallback checkResult) checkResult {
+	switch {
+	case !st.Running || st.Warning == "":
+		return fallback
+	case st.Action == daemon.ActionReplace:
+		return checkResult{status: statusFail, label: "daemon", detail: fmt.Sprintf("%s (%s)", st.Warning, st.Endpoint)}
+	default:
+		return checkResult{status: statusWarn, label: "daemon", detail: fmt.Sprintf("%s (%s)", st.Warning, st.Endpoint)}
 	}
 }
 

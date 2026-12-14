@@ -45,6 +45,8 @@ type ServeHandlerConfig struct {
 	Loopback bool
 	// Logger receives the panic records and the internal failure records of both handlers. Nil means slog.Default().
 	Logger *slog.Logger
+	// Shutdown, when set, serves POST /v1/daemon/shutdown on both handlers and is called after the answer.
+	Shutdown func()
 }
 
 // serveHandlersFactory builds the TCP and Unix socket handlers that the serve command runs. Tests substitute a fake.
@@ -64,12 +66,14 @@ func buildServeHandlers(svc service.Service, serverVersion string, cfg ServeHand
 		AllowedHosts: cfg.AllowedHosts,
 		MCP:          mcpHandler,
 		Logger:       cfg.Logger,
+		Shutdown:     cfg.Shutdown,
 	})
 	unix = httpapi.NewHandler(httpapi.Config{
 		Service:   svc,
 		CheckHost: false,
 		MCP:       mcpHandler,
 		Logger:    cfg.Logger,
+		Shutdown:  cfg.Shutdown,
 	})
 	return tcp, unix, nil
 }
@@ -206,11 +210,17 @@ func executeServe(ctx context.Context, args []string, getenv func(string) string
 	}
 	defer func() { _ = application.Close() }()
 
-	tcp, unix, err := serveHandlersFactory(service.NewLocal(application, version.Version), version.Version, ServeHandlerConfig{
+	// A newer binary asks this daemon to exit through POST /v1/daemon/shutdown when it replaces it.
+	ctx, stopServe := context.WithCancel(ctx)
+	defer stopServe()
+	svc := service.NewLocal(application, version.Version)
+	svc.SetAutoStarted(settings.autoStarted)
+	tcp, unix, err := serveHandlersFactory(svc, version.Version, ServeHandlerConfig{
 		AuthToken:    settings.authToken,
 		AllowedHosts: settings.allowedHosts,
 		Loopback:     loopback,
 		Logger:       logger,
+		Shutdown:     stopServe,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)

@@ -22,6 +22,7 @@ import (
 	"github.com/webtile-oss/scrape/internal/mapcrawl"
 	"github.com/webtile-oss/scrape/internal/mcpserver"
 	"github.com/webtile-oss/scrape/internal/pipeline"
+	"github.com/webtile-oss/scrape/internal/rcerr"
 	"github.com/webtile-oss/scrape/internal/service"
 	"github.com/webtile-oss/scrape/internal/update"
 	"github.com/webtile-oss/scrape/internal/updatecheck"
@@ -324,13 +325,29 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 		Spawn:      mcpSpawn,
 		Logger:     logger,
 	}
+	// Attach now so the daemon starts with the MCP server, but keep serving when that fails: every tool call retries
+	// and returns the cause, which the harness shows instead of only "MCP connection closed".
 	first, err := ensureClient(ctx, opts, wantEgress, runtimeFlags)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		logger.Warn("serving MCP without the daemon; tool calls retry and report the error", "error", err)
+		first = nil
 	}
 	return newDaemonBackend(first, func(ctx context.Context) (*client.Client, error) {
-		return ensureClient(ctx, opts, wantEgress, runtimeFlags)
+		c, err := ensureClient(ctx, opts, wantEgress, runtimeFlags)
+		if err != nil {
+			return nil, attachError(err)
+		}
+		return c, nil
 	}), nil
+}
+
+// attachError reports a failed attach to the shared daemon as an rcerr error, whose message the MCP tool result shows.
+func attachError(err error) error {
+	return rcerr.Wrap(rcerr.CodeInternal, "cannot reach the shared webtile-scrape daemon: "+err.Error()+
+		` (run "webtile-scrape doctor"; "webtile-scrape daemon stop" stops a stuck daemon)`, err)
 }
 
 // connectRemoteDaemon returns the backend of a daemon at a non-loopback address. The daemon must already answer within
@@ -447,6 +464,15 @@ func (b *daemonBackend) replace(ctx context.Context, stale *client.Client) (*cli
 // more on the new client. A second failure is returned as it is.
 func withDaemon[T any](ctx context.Context, b *daemonBackend, op func(*client.Client) (T, error)) (T, error) {
 	stale := b.current()
+	if stale == nil {
+		// The first attach failed; try again now.
+		fresh, err := b.replace(ctx, nil)
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return op(fresh)
+	}
 	out, err := op(stale)
 	if !errors.Is(err, client.ErrDaemonUnreachable) || b.restart == nil {
 		return out, err

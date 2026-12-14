@@ -222,7 +222,7 @@ func TestEnsureRunningVersionMismatchOnlyWarns(t *testing.T) {
 	if ep.Version != "1.0.0" {
 		t.Errorf("endpoint version = %q, want the daemon's 1.0.0", ep.Version)
 	}
-	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "different version") {
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "started explicitly") {
 		t.Errorf("log = %q, want a warn record about the version difference", got)
 	}
 }

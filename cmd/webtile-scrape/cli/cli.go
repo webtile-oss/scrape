@@ -50,6 +50,12 @@ var commands = []command{
 		run:     func(args []string, stdout, stderr io.Writer) int { return runMCP(args, os.Stdin, stdout, stderr) },
 	},
 	{
+		name:    "daemon",
+		group:   groupPlatform,
+		summary: "Show or stop the shared local daemon (status, stop).",
+		run:     runDaemon,
+	},
+	{
 		name:    "setup",
 		group:   groupPlatform,
 		summary: "Connect the Webtile Scrape MCP server (webtile-scrape) to agent tools: Claude Code, Codex, Grok Build, Pi, opencode.",
@@ -101,6 +107,8 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	global.SetOutput(io.Discard)
 	helpShort := global.Bool("h", false, "show usage")
 	helpLong := global.Bool("help", false, "show usage")
+	versionShort := global.Bool("v", false, "print version")
+	versionLong := global.Bool("version", false, "print version")
 
 	if err := global.Parse(args); err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", brand.BinaryName, err)
@@ -109,6 +117,9 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	if *helpShort || *helpLong {
 		printUsage(stdout)
 		return exitOK
+	}
+	if *versionShort || *versionLong {
+		return runVersion(global.Args(), stdout, stderr)
 	}
 
 	rest := global.Args()

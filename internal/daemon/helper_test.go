@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +20,13 @@ import (
 // is started with the arguments of "webtile-scrape serve", which the test binary cannot receive through -test.run, so TestMain
 // must check the variable first.
 const daemonHelperEnv = "WEBTILE_SCRAPE_DAEMON_TEST_HELPER"
+
+// daemonHelperVersionEnv overrides the version that the helper daemon reports ("helper" by default), and
+// daemonHelperOldEnv=1 makes it behave like a 0.1.0 daemon: no shutdown route and no autoStarted field.
+const (
+	daemonHelperVersionEnv = "WEBTILE_SCRAPE_DAEMON_TEST_VERSION"
+	daemonHelperOldEnv     = "WEBTILE_SCRAPE_DAEMON_TEST_OLD"
+)
 
 // TestMain runs the helper daemon when daemonHelperEnv is set, and the tests otherwise.
 func TestMain(m *testing.M) {
@@ -56,7 +65,20 @@ func runDaemonHelper(dir string, args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	handler := livenessHandler("helper")
+	version := os.Getenv(daemonHelperVersionEnv)
+	if version == "" {
+		version = "helper"
+	}
+	old := os.Getenv(daemonHelperOldEnv) == "1"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !old && r.URL.Path == shutdownPath && r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/json" {
+			w.WriteHeader(http.StatusAccepted)
+			stop()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Live{Version: version, AutoStarted: *autoStarted && !old})
+	})
 	err = Run(ctx, Options{
 		Listen:      *listen,
 		SocketPath:  *socket,

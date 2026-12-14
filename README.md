@@ -104,6 +104,7 @@ webtile-scrape scrape --batch urls.txt --format markdown # up to 100 URLs from a
 webtile-scrape map https://example.com                   # a site's URLs, no browser
 webtile-scrape serve                                     # daemon on 127.0.0.1:4242
 webtile-scrape doctor                                    # browser, memory budget, egress, health
+webtile-scrape daemon status                             # the shared daemon; daemon stop stops it
 ```
 
 The daemon serves `POST /v1/scrape`, `POST /v1/batch`, `POST /v1/map` and Streamable HTTP MCP on `/mcp`:

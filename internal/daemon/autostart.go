@@ -2,13 +2,9 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,8 +56,8 @@ type EnsureOptions struct {
 	// LockPath is the lock file that serializes concurrent starts. Empty means daemon.lock next to SocketPath, or
 	// <user cache>/webtile/scrape/run/daemon.lock when there is no socket path.
 	LockPath string
-	// Version is the version of this binary. It is compared with the version the daemon reports, and a difference is only
-	// logged.
+	// Version is the version of this binary. It is compared with the version the daemon reports: an auto-started daemon
+	// of an older release or an unreleased build is replaced, and any other difference is logged (see Decide).
 	Version string
 	// WaitTimeout bounds the wait for a daemon to answer after it is spawned, or after another process started it. It
 	// defaults to 2 seconds.
@@ -87,8 +83,11 @@ type Endpoint struct {
 
 // EnsureRunning returns the endpoint of a live daemon, starting one when none answers. It probes the liveness route
 // first. When no daemon answers, it takes the lock, probes again because another process may have won, spawns
-// "<exe> serve --auto-started" detached, and polls until the daemon answers or WaitTimeout passes. A live daemon is never
-// restarted, even when its version differs; that only logs a warning.
+// "<exe> serve --auto-started" detached, and polls until the daemon answers or WaitTimeout passes.
+//
+// An auto-started daemon that runs an older release or an unreleased build is stopped under the lock and replaced, so an
+// update takes effect on the next start. An explicitly started daemon (serve by hand or the systemd unit) and a newer
+// daemon are kept with a warning (see Decide).
 //
 // It refuses a non-loopback ListenAddr. When another process holds the lock, EnsureRunning waits for that process's
 // daemon instead of spawning one. The lock is released before EnsureRunning returns.
@@ -103,8 +102,10 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (Endpoint, error) {
 	}
 
 	target := opts.target()
-	if version, ok := probeEndpoint(ctx, target, opts.AuthToken); ok {
-		return opts.ready(target, version), nil
+	if live, ok := probeLive(ctx, target, opts.AuthToken); ok {
+		if d := Decide(live, target.SocketPath, opts.Version); d.Action != ActionReplace {
+			return opts.ready(target, live, d), nil
+		}
 	}
 	lockPath, err := opts.lockPath()
 	if err != nil {
@@ -129,8 +130,16 @@ func EnsureRunning(ctx context.Context, opts EnsureOptions) (Endpoint, error) {
 		}
 	}()
 
-	if version, ok := probeEndpoint(ctx, target, opts.AuthToken); ok {
-		return opts.ready(target, version), nil
+	if live, ok := probeLive(ctx, target, opts.AuthToken); ok {
+		d := Decide(live, target.SocketPath, opts.Version)
+		if d.Action != ActionReplace {
+			return opts.ready(target, live, d), nil
+		}
+		opts.Logger.Info("replacing the auto-started daemon with this binary's version",
+			"daemon_version", live.Version, "binary_version", opts.Version)
+		if _, err := stopRunning(ctx, target, opts.AuthToken, StopResult{Running: true, Version: live.Version}); err != nil {
+			return Endpoint{}, &ReplaceError{Decision: d, Err: err}
+		}
 	}
 	exe, err := opts.executable()
 	if err != nil {
@@ -220,14 +229,12 @@ func (o EnsureOptions) spawnArgs() []string {
 	return append(args, o.ExtraArgs...)
 }
 
-// ready returns the endpoint of a live daemon that reports version. A version that differs from this binary is logged at
-// warn level and leaves the daemon running.
-func (o EnsureOptions) ready(ep Endpoint, version string) Endpoint {
-	if version != o.Version {
-		o.Logger.Warn("the running daemon has a different version; leaving it running",
-			"daemon_version", version, "binary_version", o.Version)
+// ready returns the endpoint of a live daemon that reports live. A version difference that d keeps is logged at warn level.
+func (o EnsureOptions) ready(ep Endpoint, live Live, d Decision) Endpoint {
+	if w := d.Warning(); w != "" {
+		o.Logger.Warn(w, "daemon_version", live.Version, "binary_version", o.Version)
 	}
-	ep.Version = version
+	ep.Version = live.Version
 	return ep
 }
 
@@ -238,9 +245,18 @@ func (o EnsureOptions) awaitDaemon(ctx context.Context, target Endpoint, logPath
 	defer deadline.Stop()
 	ticker := time.NewTicker(startPollInterval)
 	defer ticker.Stop()
+	extended := false
 	for {
-		if version, ok := probeEndpoint(ctx, target, o.AuthToken); ok {
-			return o.ready(target, version), nil
+		if live, ok := probeLive(ctx, target, o.AuthToken); ok {
+			d := Decide(live, target.SocketPath, o.Version)
+			if d.Action != ActionReplace {
+				return o.ready(target, live, d), nil
+			}
+			// Another process holds the lock and is replacing this outdated daemon; give it time to stop it.
+			if !extended {
+				extended = true
+				deadline.Reset(o.WaitTimeout + stopGraceTimeout + stopKillTimeout)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -253,40 +269,10 @@ func (o EnsureOptions) awaitDaemon(ctx context.Context, target Endpoint, logPath
 	}
 }
 
-// probeEndpoint reports whether a daemon answers 200 on the liveness route of ep, and the version in its answer. The
-// probe is bounded by probeTimeout and closes its connection when it returns.
+// probeEndpoint reports whether a daemon answers 200 on the liveness route of ep, and the version in its answer.
 func probeEndpoint(ctx context.Context, ep Endpoint, token string) (string, bool) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	tr := &http.Transport{DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
-	if path := ep.SocketPath; path != "" {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", path)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.requestURL(livenessPath), nil)
-	if err != nil {
-		return "", false
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", false
-	}
-	var answer struct {
-		Version string `json:"version"`
-	}
-	// A 200 answer with an unreadable body still means a live daemon; only its version stays empty.
-	_ = json.NewDecoder(io.LimitReader(resp.Body, probeBodyBytes)).Decode(&answer)
-	return answer.Version, true
+	live, ok := probeLive(ctx, ep, token)
+	return live.Version, ok
 }
 
 // requestURL returns the URL of path on ep.

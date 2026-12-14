@@ -35,6 +35,9 @@ type Service interface {
 type Health struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`
+	// AutoStarted reports a daemon that a client started on demand (serve --auto-started). Clients replace only such a
+	// daemon when it runs an older release.
+	AutoStarted bool `json:"autoStarted,omitempty"`
 }
 
 // Readiness is the readiness document. The HTTP layer maps Ready to the string status.
@@ -77,6 +80,8 @@ type Local struct {
 	egressMode string
 	// spillRoot is the directory that batch spill directories are created in. Empty means SpillRoot.
 	spillRoot string
+	// autoStarted is reported by Health.
+	autoStarted bool
 }
 
 var _ Service = (*Local)(nil)
@@ -129,7 +134,12 @@ func (l *Local) Map(ctx context.Context, req mapcrawl.Request) (*mapcrawl.Result
 
 // Health reports that the process is alive and its build version.
 func (l *Local) Health() Health {
-	return Health{Status: "ok", Version: l.version}
+	return Health{Status: "ok", Version: l.version, AutoStarted: l.autoStarted}
+}
+
+// SetAutoStarted records that this service runs in a daemon a client started on demand, which Health reports.
+func (l *Local) SetAutoStarted(v bool) {
+	l.autoStarted = v
 }
 
 // Ready reports that the local service accepts work, whether a browser binary can be launched, and the egress mode.
