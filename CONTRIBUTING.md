@@ -28,7 +28,7 @@ Thank you for your interest in contributing to `webtile-scrape` (part of [Webtil
 
 - **Go version:** Go 1.27+ (required by the `tls-client` dependency; released binaries need no Go toolchain).
 - **Formatting:** All code must pass `gofmt -s` and `go vet ./...`.
-- **Linting:** Must pass `golangci-lint run` using the repository `.golangci.yml` once Phase 0 scaffolding is added.
+- **Linting:** Must pass `golangci-lint run` using the repository `.golangci.yml`.
 - **Race detection:** All unit and integration tests must pass with `go test -race ./...`.
 - **No `CGO` requirement:** Default release builds must succeed with `CGO_ENABLED=0`.
 - **Structured logging:** Use `log/slog` writing to `stderr` (never `stdout`, because `webtile-scrape mcp` uses `stdout` exclusively for JSON-RPC frames).
@@ -37,7 +37,7 @@ Thank you for your interest in contributing to `webtile-scrape` (part of [Webtil
 
 ## Development Workflow
 
-1. Check [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md), and [`docs/adr/`](docs/adr/) before proposing large design changes.
+1. Check [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/adr/`](docs/adr/) before proposing large design changes.
 2. For significant architectural changes, open an issue or add a short ADR under `docs/adr/`.
 3. Keep pull requests focused on one logical change with unit tests (co-located `*_test.go` files and local fixtures under `testdata/`—never make unit tests depend on live external websites).
 4. Run the full verification suite before opening a PR:

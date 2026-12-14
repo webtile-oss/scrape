@@ -172,7 +172,6 @@ A hardened systemd user unit is in [`deploy/webtile-scrape.service`](deploy/webt
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): packages, the two-tier pipeline, scheduler, browser pool, daemon sharing and memory budgets
 - [`docs/API_AND_MCP_SPEC.md`](docs/API_AND_MCP_SPEC.md): commands, MCP tool schemas, the `/v1` HTTP API and error envelopes
 - [`docs/SECURITY_AND_EGRESS.md`](docs/SECURITY_AND_EGRESS.md): SSRF pinning, browser sandboxing, authentication and WireGuard egress
-- [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): milestones, package tree, dependency licences and test matrix
 - [`docs/adr/`](docs/adr/): architecture decision records
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): licensing rules, Go standards and offline tests
 
