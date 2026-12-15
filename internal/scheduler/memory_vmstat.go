@@ -1,5 +1,7 @@
 package scheduler
 
+import "encoding/binary"
+
 // vmPages is the page counters that macOS publishes through sysctl, in pages of vmPages.pageSize bytes. They are the
 // counters of vm_statistics64 that need no Mach call, so reading them takes no cgo.
 type vmPages struct {
@@ -28,4 +30,18 @@ func (v vmPages) availableBytes() (uint64, bool) {
 		return 0, false
 	}
 	return pages * v.pageSize, true
+}
+
+// decodeSysctlCount reads a page counter that sysctl returned as raw bytes. The counters are not all the same width: on
+// macOS vm.page_free_count is 4 bytes and vm.page_purgeable_count is 8, both in the byte order of the host. A value of
+// any other size is rejected rather than guessed.
+func decodeSysctlCount(raw []byte) (uint64, bool) {
+	switch len(raw) {
+	case 4:
+		return uint64(binary.NativeEndian.Uint32(raw)), true
+	case 8:
+		return binary.NativeEndian.Uint64(raw), true
+	default:
+		return 0, false
+	}
 }

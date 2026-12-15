@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
 )
@@ -31,6 +32,35 @@ func TestVMPagesAvailableBytes(t *testing.T) {
 			got, ok := tt.pages.availableBytes()
 			if ok != tt.wantOK || got != tt.want {
 				t.Fatalf("availableBytes() = (%d, %v), want (%d, %v)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestDecodeSysctlCount(t *testing.T) {
+	t.Parallel()
+	four := make([]byte, 4)
+	binary.NativeEndian.PutUint32(four, 23197)
+	eight := make([]byte, 8)
+	binary.NativeEndian.PutUint64(eight, 1<<40+7)
+	tests := []struct {
+		name   string
+		raw    []byte
+		want   uint64
+		wantOK bool
+	}{
+		{name: "four bytes", raw: four, want: 23197, wantOK: true},
+		{name: "eight bytes", raw: eight, want: 1<<40 + 7, wantOK: true},
+		{name: "two bytes", raw: []byte{1, 2}},
+		{name: "empty", raw: nil},
+		{name: "twelve bytes", raw: make([]byte, 12)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := decodeSysctlCount(tt.raw)
+			if ok != tt.wantOK || got != tt.want {
+				t.Fatalf("decodeSysctlCount(%v) = (%d, %v), want (%d, %v)", tt.raw, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

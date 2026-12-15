@@ -829,6 +829,9 @@ func TestRunSpillOnInterval(t *testing.T) {
 func TestDefaultSocketPath(t *testing.T) {
 	// The directories are short, because a default socket path that does not fit the system limit moves elsewhere.
 	runtimeDir := shortSocketDir(t)
+	if want := len(runtimeDir) + len("/webtile/scrape/daemon.sock"); runtime.GOOS != "windows" && want > MaxSocketPath(runtime.GOOS) {
+		t.Skipf("the temporary directory is too long for a default socket path on this system (%d bytes, limit %d); the table tests cover the fallback", want, MaxSocketPath(runtime.GOOS))
+	}
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	if runtime.GOOS == "windows" {
 		if got := DefaultSocketPath(); got != "" {
@@ -841,7 +844,11 @@ func TestDefaultSocketPath(t *testing.T) {
 	}
 
 	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv("XDG_CACHE_HOME", shortSocketDir(t))
+	cacheHome := shortSocketDir(t)
+	if want := len(cacheHome) + len("/webtile/scrape/run/daemon.sock"); want > MaxSocketPath(runtime.GOOS) {
+		t.Skipf("the temporary directory is too long for a cache socket path on this system (%d bytes, limit %d)", want, MaxSocketPath(runtime.GOOS))
+	}
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatalf("UserCacheDir(): %v", err)
