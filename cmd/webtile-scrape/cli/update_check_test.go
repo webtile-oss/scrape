@@ -108,15 +108,15 @@ func TestMCPNoticeAndInstructionsFromCacheAtStart(t *testing.T) {
 		t.Fatalf("Instructions = %q, want the update sentence", got)
 	}
 	first := callFakeScrape(t, session)
-	if len(first.Content) != 2 {
-		t.Fatalf("first result has %d content items, want the tool text and the notice", len(first.Content))
+	if len(first.Content) != 3 {
+		t.Fatalf("first result has %d content items, want metadata, markdown, and notice", len(first.Content))
 	}
-	notice, ok := first.Content[1].(*mcp.TextContent)
+	notice, ok := first.Content[2].(*mcp.TextContent)
 	if !ok || !strings.HasPrefix(notice.Text, "Update available: webtile-scrape 1.0.1 (installed: 1.0.0). Ask the user") {
-		t.Fatalf("notice = %#v, want the update notice", first.Content[1])
+		t.Fatalf("notice = %#v, want the update notice", first.Content[2])
 	}
-	if second := callFakeScrape(t, session); len(second.Content) != 1 {
-		t.Fatalf("second result has %d content items, want 1: the notice is once per session", len(second.Content))
+	if second := callFakeScrape(t, session); len(second.Content) != 2 {
+		t.Fatalf("second result has %d content items, want 2: the notice is once per session", len(second.Content))
 	}
 	_ = session.Close()
 	_ = stdinW.Close()
@@ -144,11 +144,11 @@ func TestMCPCheckOffMakesNoRequestAndNoNotice(t *testing.T) {
 	useReleaseCheckClient(t, client)
 
 	session, stdinW, stdout, stderr, done := standaloneMCPSession(t)
-	if got := session.InitializeResult().Instructions; got != "" {
-		t.Fatalf("Instructions = %q with the check off, want none", got)
+	if got := session.InitializeResult().Instructions; got != mcpserver.DefaultInstructions {
+		t.Fatalf("Instructions = %q with the check off, want default instructions only", got)
 	}
-	if result := callFakeScrape(t, session); len(result.Content) != 1 {
-		t.Fatalf("result has %d content items with the check off, want 1", len(result.Content))
+	if result := callFakeScrape(t, session); len(result.Content) != 2 {
+		t.Fatalf("result has %d content items with the check off, want 2 (metadata + markdown)", len(result.Content))
 	}
 	_ = session.Close()
 	_ = stdinW.Close()
@@ -357,15 +357,17 @@ func TestMCPTamperedCacheURLIsNeverInterpolated(t *testing.T) {
 	useReleaseCheckClient(t, &update.Client{BaseURL: srv.URL, HTTP: srv.Client(), GOOS: "linux", GOARCH: "amd64", ExePath: filepath.Join(t.TempDir(), "webtile-scrape")})
 
 	session, stdinW, stdout, stderr, done := standaloneMCPSession(t)
-	if got := session.InitializeResult().Instructions; got != "" {
-		t.Fatalf("Instructions = %q with tampered cache, want empty", got)
+	if got := session.InitializeResult().Instructions; got != mcpserver.DefaultInstructions {
+		t.Fatalf("Instructions = %q with tampered cache, want default instructions only", got)
 	}
 	result := callFakeScrape(t, session)
-	if len(result.Content) != 1 {
-		t.Fatalf("result has %d content items with tampered cache, want 1", len(result.Content))
+	if len(result.Content) != 2 {
+		t.Fatalf("result has %d content items with tampered cache, want 2 (metadata + markdown, no notice)", len(result.Content))
 	}
-	if txt, ok := result.Content[0].(*mcp.TextContent); ok && (strings.Contains(txt.Text, "javascript:") || strings.Contains(txt.Text, "INJECTED")) {
-		t.Fatalf("tampered URL leaked into tool result: %q", txt.Text)
+	for _, c := range result.Content {
+		if txt, ok := c.(*mcp.TextContent); ok && (strings.Contains(txt.Text, "javascript:") || strings.Contains(txt.Text, "INJECTED")) {
+			t.Fatalf("tampered URL leaked into tool result: %q", txt.Text)
+		}
 	}
 	_ = session.Close()
 	_ = stdinW.Close()

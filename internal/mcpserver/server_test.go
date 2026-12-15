@@ -68,6 +68,24 @@ func textOf(t *testing.T, result *mcp.CallToolResult) string {
 	return text.Text
 }
 
+// textsOf returns the text strings of all content items of result. It fails when result has structured content or any
+// non-text content item.
+func textsOf(t *testing.T, result *mcp.CallToolResult) []string {
+	t.Helper()
+	if result.StructuredContent != nil {
+		t.Errorf("StructuredContent = %v, want none", result.StructuredContent)
+	}
+	out := make([]string, len(result.Content))
+	for i, c := range result.Content {
+		tc, ok := c.(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("Content[%d] is %T, want *mcp.TextContent", i, c)
+		}
+		out[i] = tc.Text
+	}
+	return out
+}
+
 // requireMinified fails the test when text is not minified JSON.
 func requireMinified(t *testing.T, text string) {
 	t.Helper()
@@ -423,13 +441,14 @@ func TestExtraFeaturesInheritPlatformMiddleware(t *testing.T) {
 	// Second successful call carries no notice; built-in scrape tool was not shadowed.
 	scrapeRes := callTool(t, session, "scrape", `{"url":"https://example.test/"}`)
 	if scrapeRes.IsError {
-		t.Fatalf("built-in scrape failed: %s", textOf(t, scrapeRes))
+		t.Fatalf("built-in scrape failed: %v", textsOf(t, scrapeRes))
 	}
-	if len(scrapeRes.Content) != 1 {
-		t.Fatalf("second successful call len(Content) = %d, want 1", len(scrapeRes.Content))
+	blocks := textsOf(t, scrapeRes)
+	if len(blocks) != 2 {
+		t.Fatalf("second successful call len(Content) = %d, want 2 (metadata + markdown, no notice)", len(blocks))
 	}
-	if strings.Contains(textOf(t, scrapeRes), "shadowed") {
-		t.Fatalf("built-in scrape tool was shadowed by ExtraFeatures: %s", textOf(t, scrapeRes))
+	if strings.Contains(strings.Join(blocks, "\n"), "shadowed") {
+		t.Fatalf("built-in scrape tool was shadowed by ExtraFeatures: %v", blocks)
 	}
 
 	logText := logs.String()

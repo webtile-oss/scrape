@@ -368,7 +368,11 @@ func checkBrowserBinary(cfg config.Config, host doctorHost) checkResult {
 	if err != nil {
 		return checkResult{status: statusWarn, label: label, detail: fmt.Sprintf("%s exists but could not be queried for its version: %v", path, err)}
 	}
-	return checkResult{status: statusOK, label: label, detail: fmt.Sprintf("%s at %s", version, path)}
+	detail := fmt.Sprintf("%s at %s", version, path)
+	if !browser.IsHeadlessShell(path) {
+		detail += " (desktop browser; chrome-headless-shell uses less RAM)"
+	}
+	return checkResult{status: statusOK, label: label, detail: detail}
 }
 
 // queryBrowserVersion runs path with --version, waits at most browserVersionTimeout, and returns the first line of the

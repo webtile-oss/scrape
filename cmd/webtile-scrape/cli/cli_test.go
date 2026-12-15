@@ -37,7 +37,7 @@ func TestExecute(t *testing.T) {
 		{name: "egress direct prints direct route and exits 0", args: []string{"egress", "direct", "--wg-config", "/custom/wg.conf"}, wantCode: 0, wantStdout: "mode: direct\nroute: host network (no tunnel)\nconfig: /custom/wg.conf\n"},
 		{name: "egress without subcommand exits 2", args: []string{"egress"}, wantCode: 2},
 		{name: "egress unknown subcommand exits 2", args: []string{"egress", "bogus"}, wantCode: 2},
-		{name: "setup rejects an unknown harness", args: []string{"setup", "--harness", "bogus"}, wantCode: 2, wantStderr: "webtile-scrape: unknown harness \"bogus\" (expected claude, codex, grok, pi, or opencode)\n"},
+		{name: "setup rejects an unknown harness", args: []string{"setup", "--harness", "bogus"}, wantCode: 2, wantStderr: "webtile-scrape: unknown harness \"bogus\" (expected claude, agy, codex, grok, cursor, pi, opencode, or all)\n"},
 		{name: "setup rejects positional arguments", args: []string{"setup", "extra"}, wantCode: 2, wantStderr: "webtile-scrape: setup takes no positional arguments\n"},
 		{name: "update rejects unknown flags", args: []string{"update", "--bogus"}, wantCode: 2},
 		{name: "update rejects positional arguments", args: []string{"update", "extra"}, wantCode: 2, wantStderr: "webtile-scrape: update takes no positional arguments\n"},

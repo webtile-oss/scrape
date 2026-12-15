@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/webtile-oss/scrape/internal/app"
+	"github.com/webtile-oss/scrape/internal/brand"
 	"github.com/webtile-oss/scrape/internal/client"
 	"github.com/webtile-oss/scrape/internal/config"
 	"github.com/webtile-oss/scrape/internal/daemon"
@@ -325,6 +326,21 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 		Spawn:      mcpSpawn,
 		Logger:     logger,
 	}
+	// Defer daemon startup until the first tool call when using default Unix-socket MCP mode and no
+	// daemon is already running. Read-only health checks like `pi mcp list --json` (initialize +
+	// tools/list inside a scrubbed environment) then finish without booting a persistent daemon
+	// whose missing WEBTILE_SCRAPE_* env vars would poison later sessions (FLT-014).
+	if len(runtimeFlags) == 0 && !s.tcp && s.authToken == "" && s.socketPath() != "" {
+		if !probeLiveUnixDaemon(ctx, s.socketPath(), logger) {
+			return newDaemonBackend(nil, func(ctx context.Context) (*client.Client, error) {
+				c, err := ensureClient(ctx, opts, wantEgress, runtimeFlags)
+				if err != nil {
+					return nil, attachError(err)
+				}
+				return c, nil
+			}), nil
+		}
+	}
 	// Attach now so the daemon starts with the MCP server, but keep serving when that fails: every tool call retries
 	// and returns the cause, which the harness shows instead of only "MCP connection closed".
 	first, err := ensureClient(ctx, opts, wantEgress, runtimeFlags)
@@ -348,6 +364,24 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 func attachError(err error) error {
 	return rcerr.Wrap(rcerr.CodeInternal, "cannot reach the shared webtile-scrape daemon: "+err.Error()+
 		` (run "webtile-scrape doctor"; "webtile-scrape daemon stop" stops a stuck daemon)`, err)
+}
+
+// probeLiveUnixDaemon reports whether a daemon is already answering on socketPath without starting one.
+func probeLiveUnixDaemon(ctx context.Context, socketPath string, logger *slog.Logger) bool {
+	if socketPath == "" {
+		return false
+	}
+	if _, err := os.Stat(socketPath); err != nil {
+		return false
+	}
+	c, err := client.New(client.Options{SocketPath: socketPath, Logger: logger})
+	if err != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, err = c.Health(probeCtx)
+	return err == nil
 }
 
 // connectRemoteDaemon returns the backend of a daemon at a non-loopback address. The daemon must already answer within
@@ -392,6 +426,11 @@ func ensureClient(ctx context.Context, opts daemon.EnsureOptions, wantEgress str
 	}
 	if !ep.Started && len(runtimeFlags) > 0 {
 		opts.Logger.Warn("a daemon is already running; these flags cannot take effect until it restarts", "flags", flagNames(runtimeFlags))
+	}
+	if !ep.Started {
+		if overrides := activeRuntimeEnvOverrides(os.Getenv); len(overrides) > 0 {
+			opts.Logger.Warn("a daemon is already running; environment overrides cannot take effect until it restarts (or pass --standalone / a dedicated --socket)", "env", strings.Join(overrides, ","))
+		}
 	}
 	if !ep.Started && opts.SocketPath == "" && opts.AuthToken != "" {
 		opts.Logger.Warn("a daemon is already running and this command did not start it, so its TCP listener may not require --auth-token",
@@ -460,12 +499,17 @@ func (b *daemonBackend) replace(ctx context.Context, stale *client.Client) (*cli
 	return fresh, nil
 }
 
-// withDaemon runs op on the current client. When the daemon is unreachable, the daemon is started again and op runs once
-// more on the new client. A second failure is returned as it is.
+// withDaemon runs op on the current client, lazily starting the daemon if not yet connected.
+// When the daemon is unreachable, the daemon is started again and op runs once more on the new
+// client. A second failure is returned as it is.
 func withDaemon[T any](ctx context.Context, b *daemonBackend, op func(*client.Client) (T, error)) (T, error) {
 	stale := b.current()
 	if stale == nil {
-		// The first attach failed; try again now.
+		// Either lazy initial startup or a failed first attach; connect now.
+		if b.restart == nil {
+			var zero T
+			return zero, client.ErrDaemonUnreachable
+		}
 		fresh, err := b.replace(ctx, nil)
 		if err != nil {
 			var zero T
@@ -506,13 +550,36 @@ func (b *daemonBackend) Map(ctx context.Context, req mapcrawl.Request) (*mapcraw
 	})
 }
 
+// activeRuntimeEnvOverrides lists daemon-level WEBTILE_SCRAPE_* environment variables currently set
+// that cannot alter an already-running warm daemon when attaching.
+func activeRuntimeEnvOverrides(getenv func(string) string) []string {
+	keys := []string{
+		brand.EnvVar("ALLOW_PRIVATE"),
+		brand.EnvVar("MAX_PER_HOST"),
+		brand.EnvVar("BROWSER_BIN"),
+		brand.EnvVar("BROWSER_IDLE"),
+		brand.EnvVar("EGRESS"),
+	}
+	var set []string
+	for _, k := range keys {
+		if strings.TrimSpace(getenv(k)) != "" {
+			set = append(set, k)
+		}
+	}
+	return set
+}
+
 // serveMCP serves the tools of backend over stdin and stdout until the client closes stdin or ctx ends. The end of ctx is a
 // clean exit. Records of the tools go to logger. The release check of notifier runs in the background while the server
 // runs, and is cancelled and waited for when the server ends.
 func serveMCP(ctx context.Context, backend mcpserver.Backend, logger *slog.Logger, notifier *updatecheck.Notifier, stdin io.Reader, stdout, stderr io.Writer) int {
+	instructions := mcpserver.DefaultInstructions
+	if extra := strings.TrimSpace(notifier.Instructions()); extra != "" {
+		instructions = instructions + "\n" + extra
+	}
 	server := mcpserver.NewServerWithOptions(backend, version.Version, mcpserver.Options{
 		Logger:       logger,
-		Instructions: notifier.Instructions(),
+		Instructions: instructions,
 		Notice:       notifier.Notice,
 	})
 	checkCtx, stopCheck := context.WithCancel(ctx)

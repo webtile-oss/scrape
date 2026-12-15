@@ -135,16 +135,29 @@ type scrapeResultEnvelope struct {
 	Screenshot *string           `json:"screenshot,omitempty"`
 }
 
+// textBlocks lets a ToolFunc return a compact JSON envelope followed by one or more raw text blocks (such as
+// unescaped, real-newline Markdown) so line-based tools (rg, sed, read_file) work directly on spilled tool outputs.
+type textBlocks struct {
+	envelope any
+	blocks   []string
+}
+
 // scrapeEnvelope is the output of scrape: success and metadata first, followed by the requested formats as top-level
 // fields. Only requested formats appear; a requested format that is empty is still present. Callers pass the
-// normalised formats, so empty formats yield markdown.
-func scrapeEnvelope(formats []string, res *pipeline.Result) scrapeResultEnvelope {
+// normalised formats, so empty formats yield markdown. When markdown is requested and non-empty, scrapeCall emits
+// a two-block MCP result: the compact JSON envelope (without inline markdown) followed by the raw Markdown text.
+func scrapeEnvelope(formats []string, res *pipeline.Result) any {
 	envelope := scrapeResultEnvelope{Success: true, Metadata: res.Metadata}
+	var markdownBlock string
 	for _, format := range formats {
 		switch format {
 		case pipeline.FormatMarkdown:
-			v := res.Markdown
-			envelope.Markdown = &v
+			if res.Markdown != "" {
+				markdownBlock = res.Markdown
+			} else {
+				v := ""
+				envelope.Markdown = &v
+			}
 		case pipeline.FormatHTML:
 			v := res.HTML
 			envelope.HTML = &v
@@ -161,6 +174,9 @@ func scrapeEnvelope(formats []string, res *pipeline.Result) scrapeResultEnvelope
 			v := res.Screenshot
 			envelope.Screenshot = &v
 		}
+	}
+	if markdownBlock != "" {
+		return textBlocks{envelope: envelope, blocks: []string{markdownBlock}}
 	}
 	return envelope
 }
@@ -286,6 +302,19 @@ func invoke(ctx context.Context, logger *slog.Logger, tool string, run ToolFunc,
 	envelope, err := run(ctx, arguments)
 	if err != nil {
 		return failure(toolError(ctx, logger, tool, err))
+	}
+	if multi, ok := envelope.(textBlocks); ok {
+		body, err := marshalText(multi.envelope)
+		if err != nil {
+			logger.ErrorContext(ctx, "mcp tool failed", "tool", tool, "err", err)
+			return failure(rcerr.New(rcerr.CodeInternal, internalMessage))
+		}
+		content := make([]mcp.Content, 0, 1+len(multi.blocks))
+		content = append(content, &mcp.TextContent{Text: string(body)})
+		for _, block := range multi.blocks {
+			content = append(content, &mcp.TextContent{Text: block})
+		}
+		return &mcp.CallToolResult{Content: content}
 	}
 	body, err := marshalText(envelope)
 	if err != nil {

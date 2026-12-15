@@ -193,8 +193,9 @@ Implemented with the official Go MCP SDK (`github.com/modelcontextprotocol/go-sd
   }
   ```
 
-- **Output Envelope:** (`success` and `metadata` serialize first so agents see `statusCode`, `httpError`, `thinContent`, `blocked`, and `warning` before large content fields)
+- **Output Envelope:** (`success` and `metadata` serialize first in `content[0]` as minified JSON so agents see `statusCode`, `httpError`, `thinContent`, `blocked`, and `warning` before large content fields. When `markdown` is requested and non-empty, `content[0]` holds the JSON metadata plus any other requested formats and `content[1]` holds the raw, newline-delimited Markdown text without JSON string escaping, keeping spilled tool outputs directly searchable with `rg`/`sed`/`read_file`.)
   ```json
+  // content[0]
   {
     "success": true,
     "metadata": {
@@ -218,9 +219,13 @@ Implemented with the official Go MCP SDK (`github.com/modelcontextprotocol/go-sd
       "thinContent": false,
       "elapsedMs": 142,
       "warning": ""
-    },
-    "markdown": "# Example Domain\n\n..."
+    }
   }
+  ```
+  ```markdown
+  # Example Domain
+
+  ...
   ```
 
 ### Tool 2: `scrape_batch`

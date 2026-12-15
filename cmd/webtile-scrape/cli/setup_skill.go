@@ -27,10 +27,11 @@ const (
 // skillMaxSize bounds the SKILL.md that setup reads to decide whether it wrote it. setup's own file is far smaller.
 const skillMaxSize = 1 << 20
 
-// Skills folders, relative to the home folder or the caller's folder. Claude Code reads only .claude/skills; Codex,
-// Grok Build, Pi, opencode and Cursor read .agents/skills.
+// Skills folders, relative to the home folder or the caller's folder.
 var (
 	claudeSkillsDir = filepath.Join(".claude", "skills")
+	agySkillsDir    = filepath.Join(".gemini", "config", "skills")
+	piSkillsDir     = filepath.Join(".pi", "agent", "skills")
 	agentsSkillsDir = filepath.Join(".agents", "skills")
 )
 
@@ -82,10 +83,8 @@ func (r setupRun) planSkills(tools []setupTool, scope string) []setupPlan {
 	return plans
 }
 
-// skillTargets returns the skill files for scope: .claude/skills when Claude Code is among tools, and .agents/skills when
-// another tool is. In the user scope, a tool counts only when it is installed, except on an undo, which removes the files
-// of every selected tool; the label then still names the installed tools when there are any. reason says why there is no
-// target.
+// skillTargets returns the skill files for scope, honoring CLAUDE_CONFIG_DIR and PI_CODING_AGENT_DIR
+// in user scope so skills land in the same profile directory as each harness's MCP config.
 func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skillTarget, reason string) {
 	base, where := r.env.home, ""
 	if scope == skillScopeProject {
@@ -96,37 +95,77 @@ func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skill
 	} else if base == "" {
 		return nil, "the home directory is unknown"
 	}
-	// readers holds, per folder, the names of the selected tools and of those that are installed.
-	type readers struct{ selected, installed []string }
-	var claude, others readers
+	type readers struct {
+		path      string
+		selected  []string
+		installed []string
+	}
+	envDir := func(key string) string {
+		if scope != skillScopeUser || r.env.getenv == nil {
+			return ""
+		}
+		v := strings.TrimSpace(r.env.getenv(key))
+		if v == "" || !filepath.IsAbs(v) {
+			return ""
+		}
+		return v
+	}
+	claudePath := filepath.Join(base, claudeSkillsDir, agentskill.Name, agentskill.FileName)
+	if custom := envDir("CLAUDE_CONFIG_DIR"); custom != "" {
+		claudePath = filepath.Join(custom, "skills", agentskill.Name, agentskill.FileName)
+	}
+	agyPath := filepath.Join(base, agySkillsDir, agentskill.Name, agentskill.FileName)
+	if scope == skillScopeProject {
+		agyPath = filepath.Join(base, agentsSkillsDir, agentskill.Name, agentskill.FileName)
+	}
+	piPath := filepath.Join(base, piSkillsDir, agentskill.Name, agentskill.FileName)
+	if scope == skillScopeProject {
+		piPath = filepath.Join(base, ".pi", "skills", agentskill.Name, agentskill.FileName)
+	} else if custom := envDir("PI_CODING_AGENT_DIR"); custom != "" {
+		piPath = filepath.Join(custom, "skills", agentskill.Name, agentskill.FileName)
+	}
+	agentsPath := filepath.Join(base, agentsSkillsDir, agentskill.Name, agentskill.FileName)
+
+	order := []string{"claude", "agy", "pi", "agents"}
+	buckets := map[string]*readers{
+		"claude": {path: claudePath},
+		"agy":    {path: agyPath},
+		"pi":     {path: piPath},
+		"agents": {path: agentsPath},
+	}
 	for _, tool := range tools {
 		name, _, _ := strings.Cut(tool.label, " (")
-		folder := &others
-		if tool.name == "claude" {
-			folder = &claude
+		key := "agents"
+		switch tool.name {
+		case "claude":
+			key = "claude"
+		case "agy":
+			if scope == skillScopeUser {
+				key = "agy"
+			}
+		case "pi":
+			key = "pi"
 		}
+		folder := buckets[key]
 		folder.selected = append(folder.selected, name)
 		if scope == skillScopeProject || r.toolInstalled(tool) {
 			folder.installed = append(folder.installed, name)
 		}
 	}
-	names := func(rd readers) []string {
+	names := func(rd *readers) []string {
 		if len(rd.installed) == 0 && r.undo {
 			return rd.selected
 		}
 		return rd.installed
 	}
-	if n := names(claude); len(n) > 0 {
-		targets = append(targets, skillTarget{
-			label: "Agent skill for " + strings.Join(n, ", ") + where,
-			path:  filepath.Join(base, claudeSkillsDir, agentskill.Name, agentskill.FileName),
-		})
-	}
-	if n := names(others); len(n) > 0 {
-		targets = append(targets, skillTarget{
-			label: "Agent skill for " + strings.Join(n, ", ") + where,
-			path:  filepath.Join(base, agentsSkillsDir, agentskill.Name, agentskill.FileName),
-		})
+	for _, key := range order {
+		rd := buckets[key]
+		if n := names(rd); len(n) > 0 {
+			targets = append(targets, skillTarget{
+				label: "Agent skill for " + strings.Join(n, ", ") + where,
+				path:  rd.path,
+			})
+		}
 	}
 	if len(targets) == 0 {
 		return nil, "no agent tool that reads skills was found"

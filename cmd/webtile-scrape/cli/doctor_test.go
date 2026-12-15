@@ -75,7 +75,7 @@ func TestDoctorAllChecksPass(t *testing.T) {
 	want := strings.Join([]string{
 		"OK go runtime: go1.27.4 linux/amd64, GOMAXPROCS 8, memory limit 536870912",
 		"OK host memory: 4096 MiB available",
-		"OK browser binary: Chromium 150.0.0.0 at /usr/bin/chromium",
+		"OK browser binary: Chromium 150.0.0.0 at /usr/bin/chromium (desktop browser; chrome-headless-shell uses less RAM)",
 		"OK pdftotext: /usr/bin/pdftotext",
 		"OK SSRF guard: self-test passed: private, loopback, and link-local targets are blocked",
 		"OK allow-private: private targets are blocked",
@@ -227,8 +227,25 @@ func TestDoctorBrowserBinaryExplicitPathIsPassed(t *testing.T) {
 	if got != "/opt/chrome/chrome" {
 		t.Fatalf("findBrowser explicit = %q, want /opt/chrome/chrome", got)
 	}
-	if !strings.Contains(stdout, "OK browser binary: Chromium 150.0.0.0 at /opt/chrome/chrome\n") {
+	if !strings.Contains(stdout, "OK browser binary: Chromium 150.0.0.0 at /opt/chrome/chrome (desktop browser; chrome-headless-shell uses less RAM)\n") {
 		t.Fatalf("stdout = %q, want the engine version and the explicit browser path", stdout)
+	}
+}
+
+func TestDoctorBrowserBinaryHeadlessShellHasNoDesktopHint(t *testing.T) {
+	t.Parallel()
+
+	host := healthyHost()
+	host.findBrowser = func(string) (string, error) {
+		return "/home/tester/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", nil
+	}
+	host.browserVersion = func(string) (string, error) {
+		return "Google Chrome for Testing 159.0.8154.6", nil
+	}
+	_, stdout, _ := runDoctorTest(t, nil, host)
+	want := "OK browser binary: Google Chrome for Testing 159.0.8154.6 at /home/tester/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell\n"
+	if !strings.Contains(stdout, want) {
+		t.Fatalf("stdout = %q, want %q", stdout, want)
 	}
 }
 
@@ -374,7 +391,7 @@ func TestDoctorReportsFakeBrowserVersion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
-	if want := "OK browser binary: Chromium 150.0.0.0 at " + path + "\n"; !strings.Contains(stdout, want) {
+	if want := "OK browser binary: Chromium 150.0.0.0 at " + path + " (desktop browser; chrome-headless-shell uses less RAM)\n"; !strings.Contains(stdout, want) {
 		t.Fatalf("stdout = %q, want line %q", stdout, want)
 	}
 }

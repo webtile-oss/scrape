@@ -206,8 +206,8 @@ Tier 2 drives Chromium directly via `github.com/chromedp/chromedp` over `--remot
 
 1. **Binary discovery order:**
    1. Explicit `--browser-bin` / `WEBTILE_SCRAPE_BROWSER_BIN`.
-   2. `chrome-headless-shell` / `chromium-headless-shell` on `PATH` or `~/.cache/webtile/scrape/browser/`.
-   3. System `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `brave-browser`, `microsoft-edge` (plus standard macOS `.app` and Windows Program Files paths).
+   2. `chrome-headless-shell` / `chromium-headless-shell` on `PATH`, in `~/.cache/webtile/scrape/browser/`, or in Playwright's browser cache (`$PLAYWRIGHT_BROWSERS_PATH` / `~/.cache/ms-playwright/chromium_headless_shell-*`).
+   3. System `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `microsoft-edge` (plus standard macOS `.app` and Windows Program Files paths). Personal desktop browsers such as Brave require explicit `--browser-bin` / `WEBTILE_SCRAPE_BROWSER_BIN` opt-in.
 2. **Lazy startup and idle auto-reap:**
    - The browser process is **not** launched at daemon startup.
    - First Tier 2 request acquires the pool lifecycle mutex, creates an ephemeral temp `--user-data-dir` (mode `0700`), starts the in-process SSRF proxy, and launches Chromium.

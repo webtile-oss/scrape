@@ -143,6 +143,32 @@ func TestExtractHTMLKeepsLeadingHeadline(t *testing.T) {
 	mustContain(t, "Markdown", res.Markdown, []string{"# Hello"})
 }
 
+// TestExtractHTMLKeepsHeadingsWithUnlikelySlugIDs ensures readability does not drop technical section headings
+// whose anchor id slugs contain substrings such as "share", "comment", or "header" while still stripping real
+// social-share widgets.
+func TestExtractHTMLKeepsHeadingsWithUnlikelySlugIDs(t *testing.T) {
+	t.Parallel()
+	page := `<html><head><title>WAL Architecture</title></head><body>
+		<nav>site nav</nav>
+		<h1>Write-Ahead Logging</h1>
+		<p>Write-ahead logging changes how transactions commit and how concurrent readers observe snapshots across processes.</p>
+		<h1 id="implementation_of_shared_memory_for_the_wal_index"><span>7. </span>Implementation Of Shared-Memory For The WAL-Index</h1>
+		<p>The wal-index is implemented using an ordinary file that is mmapped for speed so concurrent connections share a fast lookup table.</p>
+		<h1 id="use_of_wal_without_shared_memory"><span>8. </span>Use of WAL Without Shared-Memory</h1>
+		<p>When exclusive locking mode is enabled, connections can operate in WAL mode without creating a shared-memory file on disk.</p>
+		<h2 id="http-headers-and-comments"><span>9. </span>HTTP Headers and Code Comments</h2>
+		<p>Protocol headers and inline documentation comments are preserved as regular documentation sections in the article.</p>
+		<div id="share-buttons" class="share"><a href="https://example.com/share">SHARE-WIDGET-SENTINEL</a></div>
+	</body></html>`
+	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: []byte(page)}, Options{OnlyMainContent: true})
+	mustContain(t, "Markdown", res.Markdown, []string{
+		"# 7. Implementation Of Shared-Memory For The WAL-Index",
+		"# 8. Use of WAL Without Shared-Memory",
+		"## 9. HTTP Headers and Code Comments",
+	})
+	mustNotContain(t, "Markdown", res.Markdown, []string{"SHARE-WIDGET-SENTINEL"})
+}
+
 func TestExtractHTMLSelectorGroup(t *testing.T) {
 	t.Parallel()
 	res := mustExtract(t, Document{URL: mustURL(t, testURL), ContentType: "text/html", Body: readFixture(t, "html/article.html")}, Options{ExcludeTags: []string{"nav, footer"}})

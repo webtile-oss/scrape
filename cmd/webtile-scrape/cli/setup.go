@@ -133,13 +133,21 @@ type setupStep struct {
 
 // setupRun carries the settings of one setup invocation into planning and execution.
 type setupRun struct {
-	env     setupEnv
-	command string
-	dry     bool
-	undo    bool
+	env        setupEnv
+	command    string
+	dry        bool
+	undo       bool
+	piExposure string
 	// isolated is the empty folder that every tool command runs in, so that the caller's folder cannot change what the
 	// tools report. It is "" on a dry run, which runs no tool command.
 	isolated string
+}
+
+func (r setupRun) toolAddArgs(tool setupTool) []string {
+	if tool.name == "pi" {
+		return piAddArgsWithExposure(r.command, r.piExposure)
+	}
+	return tool.addArgs(r.command)
 }
 
 // runSetup implements "webtile-scrape setup [flags]" and returns the process exit code.
@@ -165,12 +173,13 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		fs.PrintDefaults()
 	}
 	yes := fs.Bool("yes", false, "add or remove without asking")
-	harness := fs.String("harness", "", "comma-separated tools to connect: claude, codex, grok, pi, opencode (default: all)")
+	harness := fs.String("harness", "", "comma-separated tools to connect: claude, agy, codex, grok, cursor, pi, opencode, or all (default: all)")
 	dry := fs.Bool("dry-run", false, "print the commands and file changes without running or changing anything")
 	undo := fs.Bool("undo", false, "remove the "+setupServerName+" server from the tools that setup connects")
 	allowRoot := fs.Bool("allow-root", false, "allow running as root, which configures the root user's agents")
 	updateCheck := fs.String("update-check", "", "turn the daily release check on or off without asking: on or off")
 	skill := fs.String("skill", skillScopeUser, "where to write the agent skill (SKILL.md) that tells agents how to scrape: user (every project), project (this folder), or off")
+	piExposure := fs.String("pi-exposure", "", "Pi MCP exposure mode: codemode, deferred, direct, or hidden (empty uses Pi default)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -202,6 +211,13 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		_, _ = fmt.Fprintf(stderr, "webtile-scrape: --skill must be user, project or off, got %q\n", *skill)
 		return exitUsage
 	}
+	piExp := strings.ToLower(strings.TrimSpace(*piExposure))
+	switch piExp {
+	case "", "codemode", "deferred", "direct", "hidden":
+	default:
+		_, _ = fmt.Fprintf(stderr, "webtile-scrape: --pi-exposure must be codemode, deferred, direct, or hidden, got %q\n", *piExposure)
+		return exitUsage
+	}
 	tools, err := selectSetupTools(*harness)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)
@@ -217,7 +233,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		return exitFailure
 	}
 
-	run := setupRun{env: env, command: command, dry: *dry, undo: *undo}
+	run := setupRun{env: env, command: command, dry: *dry, undo: *undo, piExposure: piExp}
 	if !*dry {
 		isolated, mkErr := createSetupFolder(env)
 		if mkErr != nil {
@@ -464,24 +480,28 @@ func setupNoTerminalHint(command string, undo bool, harness, skill, goos string)
 		filepath.Dir(command) + " instead, with: .\\" + filepath.Base(command) + " " + args
 }
 
-// selectSetupTools returns the tools named by the comma-separated list, in setupTools order. An empty list selects all.
+// selectSetupTools returns the tools named by the comma-separated list, in setupTools order. An empty list or "all" selects all.
 func selectSetupTools(list string) ([]setupTool, error) {
 	if list == "" {
 		return setupTools, nil
 	}
 	wanted := make(map[string]bool)
 	for raw := range strings.SplitSeq(list, ",") {
-		name := strings.TrimSpace(raw)
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "all" {
+			return setupTools, nil
+		}
 		idx := -1
 		for i, tool := range setupTools {
-			if tool.name == name {
+			if tool.matches(name) {
 				idx = i
+				break
 			}
 		}
 		if idx < 0 {
-			return nil, fmt.Errorf("unknown harness %q (expected claude, codex, grok, pi, or opencode)", name)
+			return nil, fmt.Errorf("unknown harness %q (expected claude, agy, codex, grok, cursor, pi, opencode, or all)", name)
 		}
-		wanted[name] = true
+		wanted[setupTools[idx].name] = true
 	}
 	var selected []setupTool
 	for _, tool := range setupTools {
@@ -554,7 +574,7 @@ func (r setupRun) planTool(ctx context.Context, tool setupTool) setupPlan {
 		}
 		if reason != "" {
 			p.state = setupSkipped
-			p.detail = reason + ", or add it by hand with: " + quoteCommand(append([]string{tool.bin}, tool.addArgs(r.command)...))
+			p.detail = reason + ", or add it by hand with: " + quoteCommand(append([]string{tool.bin}, r.toolAddArgs(tool)...))
 			return p
 		}
 	}
@@ -591,7 +611,7 @@ func (r setupRun) planTool(ctx context.Context, tool setupTool) setupPlan {
 	}
 	p.state, p.verb = setupChange, "add"
 	p.detail = note
-	p.steps = []setupStep{r.commandStep(tool, bin, "add", tool.addArgs(r.command))}
+	p.steps = []setupStep{r.commandStep(tool, bin, "add", r.toolAddArgs(tool))}
 	return p
 }
 
@@ -630,7 +650,7 @@ func withNote(detail, note string) string {
 // planDry returns the plan of a dry run for a tool that is installed: the command that a real run would run.
 func (r setupRun) planDry(tool setupTool, bin string) setupPlan {
 	p := setupPlan{label: tool.label, state: setupChange, next: tool.next}
-	args := tool.addArgs(r.command)
+	args := r.toolAddArgs(tool)
 	p.verb = "add"
 	if r.undo {
 		if tool.removeArgs == nil {

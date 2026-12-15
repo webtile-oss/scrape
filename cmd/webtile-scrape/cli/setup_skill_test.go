@@ -60,12 +60,13 @@ func TestSetupSkillWritesTheUserSkillForInstalledTools(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
 	}
-	requireLines(t, stdout, "Agent skill for Claude Code: added", "Agent skill for Codex CLI, Pi: added")
+	requireLines(t, stdout, "Agent skill for Claude Code: added", "Agent skill for Pi: added", "Agent skill for Codex CLI: added")
 	want := agentskill.Render(f.exe)
 	if !bytes.Contains(want, []byte("run it as `"+f.exe+"`")) {
 		t.Fatalf("the rendered skill does not name the command %s", f.exe)
 	}
-	for _, path := range []string{claudeSkill(f.home), agentsSkill(f.home)} {
+	piSkill := filepath.Join(f.home, ".pi", "agent", "skills", "webtile-scrape", "SKILL.md")
+	for _, path := range []string{claudeSkill(f.home), piSkill, agentsSkill(f.home)} {
 		if got := readSkill(t, path); !bytes.Equal(got, want) {
 			t.Fatalf("%s holds\n%s\nwant\n%s", path, got, want)
 		}
@@ -91,7 +92,8 @@ func TestSetupSkillWritesTheUserSkillForInstalledTools(t *testing.T) {
 	}
 	requireLines(t, stdout,
 		"Agent skill for Claude Code: up to date in "+claudeSkill(f.home)+", not touched",
-		"Agent skill for Codex CLI, Pi: up to date in "+agentsSkill(f.home)+", not touched",
+		"Agent skill for Pi: up to date in "+piSkill+", not touched",
+		"Agent skill for Codex CLI: up to date in "+agentsSkill(f.home)+", not touched",
 		"nothing to change")
 }
 
@@ -239,7 +241,8 @@ func TestSetupSkillProjectWritesTheSharedFilesInTheCallerFolder(t *testing.T) {
 	}
 	requireLines(t, stdout,
 		"Agent skill for Claude Code in this folder: added",
-		"Agent skill for Codex CLI, Grok Build, Pi, opencode in this folder: added")
+		"Agent skill for Pi in this folder: added",
+		"Agent skill for Antigravity, Codex CLI, Grok Build, opencode in this folder: added")
 	for _, path := range []string{claudeSkill(f.project), agentsSkill(f.project)} {
 		if got := readSkill(t, path); !bytes.Equal(got, agentskill.Render(setupBareCommand)) {
 			t.Fatalf("%s does not hold the skill with the bare command:\n%s", path, got)

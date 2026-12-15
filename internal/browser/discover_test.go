@@ -33,9 +33,21 @@ func (f fakeFile) ModTime() time.Time { return time.Time{} }
 func (f fakeFile) IsDir() bool        { return f.mode.IsDir() }
 func (f fakeFile) Sys() any           { return nil }
 
-// fakeHost describes a fake machine: files by path, commands on PATH and environment variables.
+// fakeDirEntry implements os.DirEntry for fakeHost directory listings.
+type fakeDirEntry struct {
+	name string
+	mode fs.FileMode
+}
+
+func (e fakeDirEntry) Name() string               { return e.name }
+func (e fakeDirEntry) IsDir() bool                { return e.mode.IsDir() }
+func (e fakeDirEntry) Type() fs.FileMode          { return e.mode.Type() }
+func (e fakeDirEntry) Info() (os.FileInfo, error) { return fakeFile(e), nil }
+
+// fakeHost describes a fake machine: files by path, directories by path, commands on PATH and environment variables.
 type fakeHost struct {
 	files    map[string]fs.FileMode
+	dirs     map[string][]string
 	commands map[string]string
 	vars     map[string]string
 }
@@ -57,6 +69,17 @@ func (h fakeHost) env(goos, home string) Env {
 				return nil, &fs.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
 			}
 			return fakeFile{name: filepath.Base(path), mode: mode}, nil
+		},
+		ReadDir: func(path string) ([]os.DirEntry, error) {
+			names, ok := h.dirs[path]
+			if !ok {
+				return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+			}
+			out := make([]os.DirEntry, 0, len(names))
+			for _, name := range names {
+				out = append(out, fakeDirEntry{name: name, mode: fs.ModeDir | 0o755})
+			}
+			return out, nil
 		},
 		Getenv: func(key string) string { return h.vars[key] },
 	}
@@ -266,13 +289,13 @@ func TestFindBinary(t *testing.T) {
 			want: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		},
 		{
-			name: "darwin Brave app",
+			name: "darwin Brave app is not auto-discovered",
 			goos: "darwin",
 			home: testHome,
 			host: fakeHost{files: map[string]fs.FileMode{
 				"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser": fakeExecMode,
 			}},
-			want: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+			wantErr: notFoundMessage,
 		},
 		{
 			name: "darwin Edge app",
@@ -336,7 +359,7 @@ func TestFindBinary(t *testing.T) {
 			want: `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 		},
 		{
-			name: "windows Brave under ProgramFiles",
+			name: "windows Brave under ProgramFiles is not auto-discovered",
 			goos: "windows",
 			home: testHome,
 			host: fakeHost{
@@ -345,7 +368,7 @@ func TestFindBinary(t *testing.T) {
 				},
 				vars: winPrograms,
 			},
-			want: `C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe`,
+			wantErr: notFoundMessage,
 		},
 		{
 			name: "windows Chrome in ProgramFiles(x86) beats Edge in ProgramFiles",
@@ -397,6 +420,26 @@ func TestFindBinary(t *testing.T) {
 				vars: winLocal,
 			},
 			want: `C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		},
+		{
+			name: "playwright headless shell beats system chromium and picks highest revision",
+			goos: "linux",
+			home: testHome,
+			host: fakeHost{
+				dirs: map[string][]string{
+					filepath.Join(testHome, ".cache", "ms-playwright"): {
+						"chromium-1255",
+						"chromium_headless_shell-1248",
+						"chromium_headless_shell-1255",
+					},
+				},
+				files: map[string]fs.FileMode{
+					filepath.Join(testHome, ".cache", "ms-playwright", "chromium_headless_shell-1248", "chrome-headless-shell-linux64", "chrome-headless-shell"): fakeExecMode,
+					filepath.Join(testHome, ".cache", "ms-playwright", "chromium_headless_shell-1255", "chrome-headless-shell-linux64", "chrome-headless-shell"): fakeExecMode,
+				},
+				commands: map[string]string{"chromium": "/usr/bin/chromium"},
+			},
+			want: filepath.Join(testHome, ".cache", "ms-playwright", "chromium_headless_shell-1255", "chrome-headless-shell-linux64", "chrome-headless-shell"),
 		},
 		{
 			name: "windows Edge in ProgramFiles(x86) beats Brave in ProgramFiles",
@@ -502,7 +545,6 @@ func TestFindBinarySystemCommandOrder(t *testing.T) {
 		{name: "chromium-browser", commands: map[string]string{"chromium-browser": "/p/chromium-browser"}, want: "/p/chromium-browser"},
 		{name: "google-chrome", commands: map[string]string{"google-chrome": "/p/google-chrome"}, want: "/p/google-chrome"},
 		{name: "google-chrome-stable", commands: map[string]string{"google-chrome-stable": "/p/google-chrome-stable"}, want: "/p/google-chrome-stable"},
-		{name: "brave-browser", commands: map[string]string{"brave-browser": "/p/brave-browser"}, want: "/p/brave-browser"},
 		{name: "microsoft-edge", commands: map[string]string{"microsoft-edge": "/p/microsoft-edge"}, want: "/p/microsoft-edge"},
 		{
 			name:     "chromium-browser before google-chrome",
@@ -511,8 +553,8 @@ func TestFindBinarySystemCommandOrder(t *testing.T) {
 		},
 		{
 			name:     "microsoft-edge last",
-			commands: map[string]string{"microsoft-edge": "/p/microsoft-edge", "brave-browser": "/p/brave-browser"},
-			want:     "/p/brave-browser",
+			commands: map[string]string{"microsoft-edge": "/p/microsoft-edge", "google-chrome-stable": "/p/google-chrome-stable"},
+			want:     "/p/google-chrome-stable",
 		},
 	}
 
@@ -535,7 +577,40 @@ func TestDefaultEnvWiresHostFunctions(t *testing.T) {
 	if env.GOOS != runtime.GOOS {
 		t.Fatalf("GOOS = %q, want %q", env.GOOS, runtime.GOOS)
 	}
-	if env.LookPath == nil || env.Stat == nil || env.Getenv == nil {
+	if env.LookPath == nil || env.Stat == nil || env.ReadDir == nil || env.Getenv == nil {
 		t.Fatal("DefaultEnv left a host function nil")
+	}
+}
+
+func TestBraveRequiresExplicitOptIn(t *testing.T) {
+	env := fakeHost{
+		commands: map[string]string{"brave-browser": "/usr/bin/brave-browser"},
+		files:    map[string]fs.FileMode{"/usr/bin/brave-browser": fakeExecMode},
+	}.env("linux", testHome)
+	if got, err := FindBinary("", env); err == nil {
+		t.Fatalf("FindBinary('') = %q, want brave-browser not auto-discovered", got)
+	}
+	got, err := FindBinary("/usr/bin/brave-browser", env)
+	if err != nil || got != "/usr/bin/brave-browser" {
+		t.Fatalf("explicit FindBinary('/usr/bin/brave-browser') = (%q, %v), want explicit opt-in to succeed", got, err)
+	}
+}
+
+func TestIsHeadlessShell(t *testing.T) {
+	for _, p := range []string{
+		"/usr/bin/chrome-headless-shell",
+		"/home/tester/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
+		"/opt/chromium-headless-shell",
+		"/opt/headless_shell",
+		`C:\tools\chrome-headless-shell.exe`,
+	} {
+		if !IsHeadlessShell(p) {
+			t.Errorf("IsHeadlessShell(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"/usr/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/brave-browser"} {
+		if IsHeadlessShell(p) {
+			t.Errorf("IsHeadlessShell(%q) = true, want false", p)
+		}
 	}
 }

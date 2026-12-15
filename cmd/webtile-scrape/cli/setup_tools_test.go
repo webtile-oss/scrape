@@ -137,7 +137,9 @@ func TestSelectSetupTools(t *testing.T) {
 		want    []string
 		wantErr bool
 	}{
-		{name: "empty selects every tool", list: "", want: []string{"claude", "codex", "grok", "pi", "opencode"}},
+		{name: "empty selects every tool", list: "", want: []string{"claude", "agy", "codex", "grok", "pi", "opencode"}},
+		{name: "all selects every tool", list: "all", want: []string{"claude", "agy", "codex", "grok", "pi", "opencode"}},
+		{name: "aliases resolve canonically", list: "antigravity,cursor", want: []string{"agy", "grok"}},
 		{name: "order follows the table, not the flag", list: "pi, claude", want: []string{"claude", "pi"}},
 		{name: "duplicates are one tool", list: "claude,claude", want: []string{"claude"}},
 		{name: "unknown name", list: "bogus", wantErr: true},

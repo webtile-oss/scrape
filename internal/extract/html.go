@@ -302,6 +302,7 @@ func readHTMLMetadata(root *html.Node) Metadata {
 // duration of the call and the byline stays in the article. The placeholder is removed before mainContent returns.
 func mainContent(root *html.Node, pageURL *url.URL) (*html.Node, bool) {
 	defer keepBylines(root)()
+	defer hideHeadingIDs(root)()
 	article, err := readability.FromDocument(root, pageURL)
 	if err != nil || article.Node == nil {
 		return nil, false
@@ -363,6 +364,49 @@ func keepBylines(root *html.Node) func() {
 		if meta.Parent != nil {
 			meta.Parent.RemoveChild(meta)
 		}
+	}
+}
+
+// hideHeadingIDs temporarily removes id attributes from h1-h6 headings outside nav, footer, and aside chrome so
+// readability's unlikely-candidate regex (which matches words like "share", "comment", "header", or "footer")
+// does not strip technical section headings such as id="use_of_wal_without_shared_memory". The returned function
+// restores every removed id attribute before mainContent returns.
+func hideHeadingIDs(root *html.Node) func() {
+	type savedID struct {
+		node *html.Node
+		attr html.Attribute
+	}
+	var saved []savedID
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && isHeadingAtom(n.DataAtom) && !hasAncestor(n, atom.Nav, atom.Footer, atom.Aside) {
+			for i := 0; i < len(n.Attr); i++ {
+				if n.Attr[i].Key == "id" {
+					saved = append(saved, savedID{node: n, attr: n.Attr[i]})
+					n.Attr = append(n.Attr[:i], n.Attr[i+1:]...)
+					i--
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return func() {
+		for _, s := range saved {
+			s.node.Attr = append(s.node.Attr, s.attr)
+		}
+	}
+}
+
+// isHeadingAtom reports whether a is an HTML section heading tag (h1-h6).
+func isHeadingAtom(a atom.Atom) bool {
+	switch a {
+	case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
+		return true
+	default:
+		return false
 	}
 }
 

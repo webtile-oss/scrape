@@ -241,26 +241,30 @@ func TestToolDeadlineIsTimeoutPlusGrace(t *testing.T) {
 	}
 }
 
-// TestScrapeEnvelope checks the success envelope: the requested formats are the only top-level output fields, values
-// keep their form (data URI, links array), and the text is minified with no structured content.
+// TestScrapeEnvelope checks the success envelope: when non-empty markdown is requested, Content[0] holds minified JSON
+// metadata + other requested formats and Content[1] holds raw unescaped Markdown; when markdown is omitted, only one
+// minified JSON text item is returned.
 func TestScrapeEnvelope(t *testing.T) {
 	t.Parallel()
 
 	sample := sampleScrapeResult()
 	tests := []struct {
-		name      string
-		arguments string
-		wantKeys  []string
+		name         string
+		arguments    string
+		wantKeys     []string
+		wantMarkdown bool
 	}{
 		{
-			name:      "default is markdown",
-			arguments: `{"url":"https://example.test/"}`,
-			wantKeys:  []string{"success", "markdown", "metadata"},
+			name:         "default is markdown",
+			arguments:    `{"url":"https://example.test/"}`,
+			wantKeys:     []string{"success", "metadata"},
+			wantMarkdown: true,
 		},
 		{
-			name:      "every format",
-			arguments: `{"url":"https://example.test/","formats":["markdown","html","rawHtml","links","images","screenshot"]}`,
-			wantKeys:  []string{"success", "markdown", "html", "rawHtml", "links", "images", "screenshot", "metadata"},
+			name:         "every format",
+			arguments:    `{"url":"https://example.test/","formats":["markdown","html","rawHtml","links","images","screenshot"]}`,
+			wantKeys:     []string{"success", "html", "rawHtml", "links", "images", "screenshot", "metadata"},
+			wantMarkdown: true,
 		},
 		{
 			name:      "links only",
@@ -275,9 +279,17 @@ func TestScrapeEnvelope(t *testing.T) {
 			session := connect(t, NewServer(okService(), "test"))
 			result := callTool(t, session, toolScrape, tt.arguments)
 			if result.IsError {
-				t.Fatalf("IsError = true, text %s", textOf(t, result))
+				t.Fatalf("IsError = true, text %v", textsOf(t, result))
 			}
-			text := textOf(t, result)
+			blocks := textsOf(t, result)
+			wantBlocks := 1
+			if tt.wantMarkdown {
+				wantBlocks = 2
+			}
+			if len(blocks) != wantBlocks {
+				t.Fatalf("len(Content) = %d, want %d", len(blocks), wantBlocks)
+			}
+			text := blocks[0]
 			requireMinified(t, text)
 			var body map[string]any
 			if err := json.Unmarshal([]byte(text), &body); err != nil {
@@ -289,8 +301,8 @@ func TestScrapeEnvelope(t *testing.T) {
 			if body["success"] != true {
 				t.Errorf("success = %v, want true", body["success"])
 			}
-			if v, ok := body["markdown"]; ok && v != sample.Markdown {
-				t.Errorf("markdown = %q, want %q", v, sample.Markdown)
+			if tt.wantMarkdown && blocks[1] != sample.Markdown {
+				t.Errorf("markdown block = %q, want %q", blocks[1], sample.Markdown)
 			}
 			if v, ok := body["links"]; ok && !reflect.DeepEqual(v, []any{"https://example.test/a", "https://example.test/b"}) {
 				t.Errorf("links = %v, want the two sample links", v)
@@ -332,19 +344,23 @@ func TestScrapeScreenshotAndRequestedEmptyFields(t *testing.T) {
 	}
 }
 
-// TestScrapeEnvelopeFieldOrder checks that success and metadata appear before markdown and other format fields in the
-// raw JSON returned by the MCP scrape tool.
+// TestScrapeEnvelopeFieldOrder checks that success and metadata appear before other format fields in Content[0]
+// and that raw multiline Markdown follows in Content[1] without JSON escaping.
 func TestScrapeEnvelopeFieldOrder(t *testing.T) {
 	t.Parallel()
 
 	session := connect(t, NewServer(okService(), "test"))
 	result := callTool(t, session, toolScrape, `{"url":"https://example.test/","formats":["markdown","html","rawHtml","links","images","screenshot"]}`)
 	if result.IsError {
-		t.Fatalf("IsError = true, text %s", textOf(t, result))
+		t.Fatalf("IsError = true, text %v", textsOf(t, result))
 	}
-	text := textOf(t, result)
+	blocks := textsOf(t, result)
+	if len(blocks) != 2 {
+		t.Fatalf("len(Content) = %d, want 2", len(blocks))
+	}
+	text := blocks[0]
 	requireMinified(t, text)
-	wantOrder := []string{`"success":true`, `"metadata":{`, `"markdown":`, `"html":`, `"rawHtml":`, `"links":`, `"images":`, `"screenshot":`}
+	wantOrder := []string{`"success":true`, `"metadata":{`, `"html":`, `"rawHtml":`, `"links":`, `"images":`, `"screenshot":`}
 	prev := -1
 	for _, token := range wantOrder {
 		idx := strings.Index(text, token)
@@ -355,6 +371,9 @@ func TestScrapeEnvelopeFieldOrder(t *testing.T) {
 			t.Fatalf("token %s at %d does not follow previous token at %d in envelope: %s", token, idx, prev, text)
 		}
 		prev = idx
+	}
+	if blocks[1] != sampleScrapeResult().Markdown {
+		t.Fatalf("Content[1] = %q, want %q", blocks[1], sampleScrapeResult().Markdown)
 	}
 }
 
@@ -391,7 +410,7 @@ func TestBatchEnvelope(t *testing.T) {
 func TestToolTextKeepsMarkupUnescaped(t *testing.T) {
 	t.Parallel()
 
-	const markdown = "<h1>Title</h1> & <script>x</script> > done"
+	const markdown = "<h1>Title</h1> & <script>x</script> > done\n\nSecond line with \"quotes\""
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()
 
@@ -402,12 +421,15 @@ func TestToolTextKeepsMarkupUnescaped(t *testing.T) {
 		session := connect(t, NewServer(svc, "test"))
 		result := callTool(t, session, toolScrape, `{"url":"https://example.test/"}`)
 		if result.IsError {
-			t.Fatalf("IsError = true, text %s", textOf(t, result))
+			t.Fatalf("IsError = true, text %v", textsOf(t, result))
 		}
-		text := textOf(t, result)
-		requireMinified(t, text)
-		if !strings.Contains(text, `"markdown":"`+markdown+`"`) {
-			t.Errorf("text %s does not carry the markdown unescaped", text)
+		blocks := textsOf(t, result)
+		if len(blocks) != 2 {
+			t.Fatalf("len(Content) = %d, want 2", len(blocks))
+		}
+		requireMinified(t, blocks[0])
+		if blocks[1] != markdown {
+			t.Errorf("markdown block = %q, want raw unescaped %q", blocks[1], markdown)
 		}
 	})
 	t.Run("failure", func(t *testing.T) {
@@ -486,21 +508,42 @@ func TestMapEnvelope(t *testing.T) {
 	}
 }
 
-// TestScrapeEmptyFormatsReturnsMarkdown checks that an explicit empty formats list answers with the markdown field, as the
-// REST API does for an omitted list.
+// TestScrapeEmptyFormatsReturnsMarkdown checks that an explicit empty formats list answers with the markdown block,
+// and that an empty markdown body stays explicit ("markdown":"") in the JSON envelope.
 func TestScrapeEmptyFormatsReturnsMarkdown(t *testing.T) {
 	t.Parallel()
 
 	session := connect(t, NewServer(okService(), "test"))
 	result := callTool(t, session, toolScrape, `{"url":"https://example.test/","formats":[]}`)
 	if result.IsError {
-		t.Fatalf("IsError = true, text %s", textOf(t, result))
+		t.Fatalf("IsError = true, text %v", textsOf(t, result))
+	}
+	blocks := textsOf(t, result)
+	if len(blocks) != 2 {
+		t.Fatalf("len(Content) = %d, want 2", len(blocks))
 	}
 	var body map[string]any
-	if err := json.Unmarshal([]byte(textOf(t, result)), &body); err != nil {
-		t.Fatalf("text is not JSON: %v", err)
+	if err := json.Unmarshal([]byte(blocks[0]), &body); err != nil {
+		t.Fatalf("Content[0] is not JSON: %v", err)
 	}
-	if markdown, ok := body["markdown"].(string); !ok || markdown != sampleScrapeResult().Markdown {
-		t.Errorf("markdown = %v, want the page markdown; envelope keys %v", body["markdown"], sortedKeys(body))
+	if blocks[1] != sampleScrapeResult().Markdown {
+		t.Errorf("markdown block = %q, want %q", blocks[1], sampleScrapeResult().Markdown)
+	}
+
+	emptySvc := okService()
+	emptySvc.scrapeFn = func(context.Context, pipeline.Request) (*pipeline.Result, error) {
+		return &pipeline.Result{Markdown: ""}, nil
+	}
+	emptySession := connect(t, NewServer(emptySvc, "test"))
+	emptyRes := callTool(t, emptySession, toolScrape, `{"url":"https://example.test/"}`)
+	if emptyRes.IsError {
+		t.Fatalf("empty scrape IsError = true")
+	}
+	var emptyBody map[string]any
+	if err := json.Unmarshal([]byte(textOf(t, emptyRes)), &emptyBody); err != nil {
+		t.Fatalf("empty text is not JSON: %v", err)
+	}
+	if md, ok := emptyBody["markdown"].(string); !ok || md != "" {
+		t.Errorf("empty markdown = %#v, want explicit empty string", emptyBody["markdown"])
 	}
 }

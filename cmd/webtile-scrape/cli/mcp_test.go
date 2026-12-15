@@ -320,9 +320,12 @@ func TestMCPStdioOverDaemon(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("CallTool returned isError: %v", result.Content)
 	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || !strings.Contains(text.Text, `"markdown":"# Fake <page> & more"`) {
-		t.Errorf("tool text = %v, want the markdown from the daemon's service, unescaped", result.Content)
+	if len(result.Content) != 2 {
+		t.Fatalf("len(Content) = %d, want 2 (metadata envelope + raw markdown)", len(result.Content))
+	}
+	mdBlock, ok := result.Content[1].(*mcp.TextContent)
+	if !ok || mdBlock.Text != "# Fake <page> & more" {
+		t.Errorf("markdown block = %v, want the raw markdown from the daemon's service", result.Content)
 	}
 	if got := svc.scrapedURLs(); !slices.Equal(got, []string{"https://example.test/page"}) {
 		t.Errorf("daemon service scraped %v, want the requested URL", got)
@@ -592,7 +595,7 @@ func TestMCPExitCodes(t *testing.T) {
 			return errors.New("no such binary")
 		})
 		var stdout, stderr bytes.Buffer
-		code := executeMCP(t.Context(), []string{"--socket", mcpSocketPath(t)}, mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
+		code := executeMCP(t.Context(), []string{"--tcp", "--listen", "127.0.0.1:0"}, mcpGetenv(nil), strings.NewReader(""), &stdout, &stderr)
 		if code != exitOK {
 			t.Errorf("exit code = %d, want %d; stderr: %s", code, exitOK, stderr.String())
 		}
@@ -1398,4 +1401,60 @@ func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
 			t.Fatalf("remote match exit code = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 		}
 	})
+}
+
+// TestMCPLazyDaemonNotSpawnedOnListTools verifies that default Unix-socket MCP mode does not spawn a
+// persistent background daemon during initialize + tools/list (e.g. pi mcp list --json in a scrubbed
+// env), and spawns the daemon lazily on the first actual tools/call (FLT-014).
+func TestMCPLazyDaemonNotSpawnedOnListTools(t *testing.T) {
+	isolateMCPRuntime(t)
+	sock := mcpSocketPath(t)
+	svc := &mcpFakeService{}
+	var spawns atomic.Int32
+	withMCPSpawn(t, func(ctx context.Context, _ string, _ []string, _ []string, _ string) error {
+		spawns.Add(1)
+		return startMCPDaemon(ctx, t, sock, svc)
+	})
+
+	stdinR, stdinW := io.Pipe()
+	stdoutR, stdoutW := io.Pipe()
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- executeMCP(t.Context(), []string{"--socket", sock}, mcpGetenv(nil), stdinR, stdoutW, &stderr)
+		_ = stdoutW.Close()
+	}()
+
+	session := connectMCP(t, stdinW, stdoutR)
+	toolsRes, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(toolsRes.Tools) != len(mcpRuntimeTools) {
+		t.Fatalf("ListTools count = %d, want %d", len(toolsRes.Tools), len(mcpRuntimeTools))
+	}
+	if got := spawns.Load(); got != 0 {
+		t.Fatalf("daemon spawned %d times on initialize+ListTools, want 0", got)
+	}
+
+	// First real tool call MUST lazily start the daemon and succeed.
+	callRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "scrape",
+		Arguments: map[string]any{"url": "https://example.com"},
+	})
+	if err != nil {
+		t.Fatalf("CallTool scrape: %v", err)
+	}
+	if callRes.IsError {
+		t.Fatalf("CallTool scrape returned isError=true")
+	}
+	if got := spawns.Load(); got != 1 {
+		t.Fatalf("daemon spawned %d times after first CallTool, want 1", got)
+	}
+
+	_ = session.Close()
+	_ = stdinW.Close()
+	if code := <-done; code != exitOK {
+		t.Fatalf("exit code = %d, want %d; stderr=%q", code, exitOK, stderr.String())
+	}
 }

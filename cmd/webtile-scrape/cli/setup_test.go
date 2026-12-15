@@ -311,6 +311,9 @@ func (f setupFixture) addCall(tool string) string {
 	if tool == "opencode" {
 		return tool + " [mcp] [add] [webtile-scrape] [--global] [--] [" + f.exe + "] [mcp]"
 	}
+	if tool == "pi" {
+		return tool + " [mcp] [add] [webtile-scrape] [--description] [" + piMCPDescription + "] [--] [" + f.exe + "] [mcp]"
+	}
 	return tool + " [mcp] [add] [webtile-scrape] [--] [" + f.exe + "] [mcp]"
 }
 

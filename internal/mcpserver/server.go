@@ -57,6 +57,10 @@ func NewServerWithLogger(backend Backend, version string, logger *slog.Logger) *
 	return NewServerWithOptions(backend, version, Options{Logger: logger})
 }
 
+// DefaultInstructions describes Webtile Scrape for MCP clients at initialize time so harnesses
+// using codemode or deferred discovery surface a concise summary on Turn 1.
+const DefaultInstructions = "Webtile Scrape fetches, renders, and extracts clean Markdown from known URLs (scrape, scrape_batch) or discovers site URLs (map). Prefer it over curl, wget, or basic web fetch when reading web pages, docs, or PDFs."
+
 // NewServerWithOptions is NewServerWithLogger with the instructions, notice, and extra features of opts.
 func NewServerWithOptions(backend Backend, version string, opts Options) *mcp.Server {
 	logger := opts.Logger
