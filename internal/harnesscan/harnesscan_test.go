@@ -1102,3 +1102,60 @@ func TestScanNeverOpensCredentialFiles(t *testing.T) {
 		t.Errorf("findings = %s, want none: the only files present are credentials", describe(res.Findings()))
 	}
 }
+
+func TestUserFileProblemIsOnlyAboutUserScopeFiles(t *testing.T) {
+	t.Parallel()
+	t.Run("an unreadable user file blocks a change", func(t *testing.T) {
+		t.Parallel()
+		b := newBox(t)
+		b.write(filepath.Join(b.home, ".pi", "agent", "mcp.json"), `{"mcpServers": broken`)
+		h := harnessOf(t, b.scan(), "pi")
+		problem := h.UserFileProblem()
+		if problem == nil || problem.Code != CodeConfigInvalid || problem.Path != filepath.Join(b.home, ".pi", "agent", "mcp.json") {
+			t.Fatalf("UserFileProblem() = %+v, want the invalid mcp.json", problem)
+		}
+	})
+	t.Run("a broken project file does not", func(t *testing.T) {
+		t.Parallel()
+		b := newBox(t)
+		b.write(filepath.Join(b.cwd, ".mcp.json"), `{"mcpServers": broken`)
+		h := harnessOf(t, b.scan(), "claude")
+		if !h.HasFinding(CodeConfigInvalid) || h.UserFileProblem() != nil {
+			t.Fatalf("findings = %s, UserFileProblem = %+v; want the project file reported but not blocking", describe(h.Findings), h.UserFileProblem())
+		}
+	})
+	t.Run("UserFiles names every harness's file", func(t *testing.T) {
+		t.Parallel()
+		b := newBox(t)
+		res := b.scan()
+		want := map[string]string{
+			"claude":   filepath.Join(b.home, ".claude.json"),
+			"agy":      filepath.Join(b.home, ".gemini", "config", "mcp_config.json"),
+			"codex":    filepath.Join(b.home, ".codex", "config.toml"),
+			"grok":     filepath.Join(b.home, ".grok", "config.toml"),
+			"cursor":   filepath.Join(b.home, ".cursor", "mcp.json"),
+			"pi":       filepath.Join(b.home, ".pi", "agent", "mcp.json"),
+			"opencode": filepath.Join(b.home, ".config", "opencode", "opencode.json"),
+		}
+		for name, file := range want {
+			h := harnessOf(t, res, name)
+			if !slices.Contains(h.UserFiles, file) {
+				t.Errorf("%s UserFiles = %v, want it to hold %s", name, h.UserFiles, file)
+			}
+		}
+	})
+}
+
+func TestScanReadsForwardedEnvNamesOnly(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.write(filepath.Join(b.home, ".codex", "config.toml"), "[mcp_servers.webtile-test]\ncommand = \"/nonexistent/x\"\nenv_vars = [\"XDG_RUNTIME_DIR\", \"XDG_DATA_HOME\"]\nenv = { SECRET = \"VALUE-9\" }\n")
+	h := harnessOf(t, b.scan(), "codex")
+	if len(h.Servers) != 1 || !slices.Equal(h.Servers[0].ForwardedEnv, []string{"XDG_RUNTIME_DIR", "XDG_DATA_HOME"}) {
+		t.Fatalf("servers = %+v, want the two forwarded names", h.Servers)
+	}
+	raw, _ := json.Marshal(h)
+	if strings.Contains(string(raw), "VALUE-9") || strings.Contains(string(raw), "SECRET") {
+		t.Fatalf("the harness JSON carries an environment entry: %s", raw)
+	}
+}

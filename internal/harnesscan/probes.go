@@ -36,6 +36,7 @@ func (s *scanner) scanClaude(h *Harness) {
 	if overridden {
 		claudeJSON = filepath.Join(dir, ".claude.json")
 	}
+	h.UserFiles = []string{claudeJSON}
 
 	var doc struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
@@ -176,6 +177,7 @@ func (s *scanner) scanAgy(h *Harness) {
 	}
 	h.ConfigDir = configDir
 	cli := filepath.Join(configDir, "mcp_config.json")
+	h.UserFiles = []string{cli}
 	var doc struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
@@ -234,6 +236,7 @@ func (s *scanner) scanCodex(h *Harness) {
 	}
 	h.ConfigDir = dir
 	config := filepath.Join(dir, "config.toml")
+	h.UserFiles = []string{config}
 	if doc := s.readTOML(h, config); doc != nil {
 		s.record(h, ScopeUser, config, tomlEntries(doc))
 		s.addTOMLPlugins(h, config, doc)
@@ -286,6 +289,7 @@ func (s *scanner) scanGrok(h *Harness) {
 	}
 	h.ConfigDir = dir
 	config := filepath.Join(dir, "config.toml")
+	h.UserFiles = []string{config}
 	if doc := s.readTOML(h, config); doc != nil {
 		s.record(h, ScopeUser, config, tomlEntries(doc))
 		s.addTOMLPlugins(h, config, doc)
@@ -311,6 +315,7 @@ func (s *scanner) scanCursor(h *Harness) {
 		h.Installed = true
 	}
 	mcp := filepath.Join(dir, "mcp.json")
+	h.UserFiles = []string{mcp}
 	var doc struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
@@ -337,6 +342,7 @@ func (s *scanner) scanPi(h *Harness) {
 	}
 	h.ConfigDir = dir
 	mcp := filepath.Join(dir, "mcp.json")
+	h.UserFiles = []string{mcp}
 	var doc struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
@@ -440,10 +446,13 @@ func (s *scanner) scanOpencode(h *Harness) {
 		dir := filepath.Join(base, "opencode")
 		h.ConfigDir = dir
 		for _, name := range []string{"opencode.json", "opencode.jsonc", "config.json"} {
-			s.readOpencodeFile(h, filepath.Join(dir, name), ScopeUser)
+			path := filepath.Join(dir, name)
+			h.UserFiles = append(h.UserFiles, path)
+			s.readOpencodeFile(h, path, ScopeUser)
 		}
 	}
 	if explicit := s.getenv("OPENCODE_CONFIG"); explicit != "" && filepath.IsAbs(explicit) {
+		h.UserFiles = append(h.UserFiles, explicit)
 		s.readOpencodeFile(h, explicit, ScopeUser)
 	}
 	if s.env.Cwd != "" {

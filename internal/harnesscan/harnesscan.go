@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -167,6 +168,9 @@ type Server struct {
 	Disabled bool   `json:"disabled,omitempty"`
 	// Exposure is Pi's exposure mode of the entry, when it has one.
 	Exposure string `json:"exposure,omitempty"`
+	// ForwardedEnv lists the names, never the values, of the environment variables that the tool is told to pass to the
+	// server (Codex's env_vars). Only a TOML entry has it.
+	ForwardedEnv []string `json:"forwardedEnv,omitempty"`
 }
 
 // Competitor is a server, plugin, package or extension of another vendor that overlaps with the product.
@@ -201,7 +205,10 @@ type Harness struct {
 	Installed bool     `json:"installed"`
 	Binaries  []Binary `json:"binaries,omitempty"`
 	// ConfigDir is the folder that holds the tool's user configuration, after a folder variable is applied.
-	ConfigDir string       `json:"configDir,omitempty"`
+	ConfigDir string `json:"configDir,omitempty"`
+	// UserFiles lists the files that hold the user-scope entry, whether or not they exist. A finding about one of them
+	// means that the user-scope entry could not be read.
+	UserFiles []string     `json:"userFiles,omitempty"`
 	Servers   []Server     `json:"servers,omitempty"`
 	Competing []Competitor `json:"competing,omitempty"`
 	// Skills lists the places that the tool reads the product's skill from, and whether the file exists there.
@@ -255,6 +262,20 @@ func (h *Harness) OtherScopes() []string {
 		}
 	}
 	return scopes
+}
+
+// UserFileProblem returns the first finding that says one of the user-scope files could not be used, or nil. A caller
+// that is about to change the entry must not guess when this is not nil.
+func (h *Harness) UserFileProblem() *Finding {
+	for i, f := range h.Findings {
+		switch f.Code {
+		case CodeConfigUnreadable, CodeConfigInvalid, CodeConfigTooLarge:
+			if slices.Contains(h.UserFiles, f.Path) {
+				return &h.Findings[i]
+			}
+		}
+	}
+	return nil
 }
 
 // FindingCodes returns the codes of the harness's findings.

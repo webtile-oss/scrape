@@ -15,6 +15,8 @@ type entry struct {
 	url      string
 	exposure string
 	disabled bool
+	// forwardedEnv holds the names of the variables that the tool passes to the server. Never their values.
+	forwardedEnv []string
 }
 
 // entryFromJSON reads the kept fields of one JSON server definition. A definition that is not an object gives the zero
@@ -62,6 +64,13 @@ func entryFromTOML(v any) entry {
 	e := entry{command: str("command"), typ: strings.ToLower(str("type")), url: str("url")}
 	if enabled, ok := t["enabled"].(bool); ok && !enabled {
 		e.disabled = true
+	}
+	if names, ok := t["env_vars"].([]any); ok {
+		for _, n := range names {
+			if name, ok := n.(string); ok {
+				e.forwardedEnv = append(e.forwardedEnv, name)
+			}
+		}
 	}
 	return e
 }
@@ -140,6 +149,8 @@ func (s *scanner) record(h *Harness, scope, source string, entries map[string]en
 			Remote:    remoteHost(e.url),
 			Disabled:  e.disabled,
 			Exposure:  e.exposure,
+
+			ForwardedEnv: e.forwardedEnv,
 		}
 		if e.command != "" {
 			srv.CommandState = s.classifyCommand(e.command)
