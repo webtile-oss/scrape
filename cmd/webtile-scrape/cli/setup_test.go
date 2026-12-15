@@ -23,19 +23,19 @@ var setupFakeNames = []string{"claude", "codex", "grok", "pi", "opencode"}
 
 // setupFakePreamble opens every fake tool. It appends each call to calls.log with the folder it ran in and whether that
 // folder was empty. It reads the registration from state-NAME (1 when the webtile-scrape server is registered in the managed
-// scope). An entry in folder-NAME is listed only when the tool runs in the caller's folder, FAKE_CALLER_DIR, as a project
-// entry is. A file exists-NAME makes the add say that the server exists, and gone-NAME makes the remove say that it is
-// missing. It fails the subcommand named in fail-NAME with status 3, and sleeps when hang-NAME exists. NAME is replaced
-// with the tool name.
+// scope), which only decides what add and remove answer: setup itself reads the configuration files that add and remove
+// write, and the fakes understand no command that only asks. A file exists-NAME makes the add say that the server exists,
+// and gone-NAME makes the remove say that it is missing. It fails the subcommand named in fail-NAME with status 3, and
+// sleeps when hang-NAME exists. NAME is replaced with the tool name.
 const setupFakePreamble = `#!/bin/sh
+PATH="$PATH:/usr/bin:/bin"
 dir="$FAKE_TOOLS_DIR"
 here=$(pwd -P)
 where=empty
 for e in "$here"/* "$here"/.[!.]* "$here"/..?*; do
   if [ -e "$e" ]; then where=has-files; break; fi
 done
-folder=
-if [ "$here" = "$FAKE_CALLER_DIR" ] && [ -f "$dir/folder-NAME" ]; then read -r folder < "$dir/folder-NAME"; fi
+env | sort > "$dir/env-NAME.txt"
 printf '%s' 'NAME' >> "$dir/calls.log"
 for a in "$@"; do printf ' [%s]' "$a" >> "$dir/calls.log"; done
 printf ' [cwd:%s] [folder:%s]\n' "$here" "$where" >> "$dir/calls.log"
@@ -52,55 +52,34 @@ fi
 // tool gives for the commands setup runs.
 var setupFakeBodies = map[string]string{
 	"claude": `case "$1 $2" in
-  "mcp get")
-    case "$folder" in
-      local)
-        echo "webtile-scrape:"
-        echo "  Scope: Local config (private to you in this project)"
-        exit 0 ;;
-      project)
-        echo "webtile-scrape:"
-        echo "  Scope: Project config (shared via .mcp.json)"
-        exit 0 ;;
-    esac
-    if [ "$registered" = 1 ]; then
-      echo "webtile-scrape:"
-      echo "  Scope: User config (available in all your projects)"
-      exit 0
-    fi
-    echo 'No MCP server named "webtile-scrape". Run claude mcp add to add one.' >&2
-    exit 1 ;;
   "mcp add")
     if [ "$registered" = 1 ] || [ -f "$dir/exists-NAME" ]; then
       echo "MCP server webtile-scrape already exists in user config" >&2; exit 1
     fi
     printf '1\n' > "$dir/state-NAME"
+    printf '{"mcpServers":{"webtile-scrape":{"type":"stdio","command":"%s","args":["mcp"]}}}\n' "$FAKE_EXE" > "$HOME/.claude.json"
     echo "Added stdio MCP server webtile-scrape to user config"; exit 0 ;;
   "mcp remove")
     if [ "$registered" = 1 ] && [ ! -f "$dir/gone-NAME" ]; then
       printf '0\n' > "$dir/state-NAME"
+      rm -f "$HOME/.claude.json"
       echo "Removed MCP server webtile-scrape from user config"; exit 0
     fi
     echo 'No MCP server named "webtile-scrape" in user scope' >&2; exit 1 ;;
-  "mcp list")
-    echo "Checking MCP server health..."
-    if [ "$registered" = 1 ]; then echo "webtile-scrape: /fake/webtile-scrape mcp - Connected"; fi
-    exit 0 ;;
 esac
 echo "NAME: unexpected arguments: $*" >&2
 exit 2
 `,
 	"codex": `case "$1 $2" in
-  "mcp list")
-    echo "WARNING: proceeding, even though we could not create PATH aliases" >&2
-    if [ "$registered" = 1 ] || [ "$folder" = project ]; then echo '[{"name":"webtile-scrape","enabled":true}]'; else echo '[]'; fi
-    exit 0 ;;
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
+    mkdir -p "${CODEX_HOME:-$HOME/.codex}"
+    printf '[mcp_servers.webtile-scrape]\ncommand = "%s"\nargs = ["mcp"]\n' "$FAKE_EXE" > "${CODEX_HOME:-$HOME/.codex}/config.toml"
     echo "Added global MCP server 'webtile-scrape'."; exit 0 ;;
   "mcp remove")
     if [ "$registered" = 1 ] && [ ! -f "$dir/gone-NAME" ]; then
       printf '0\n' > "$dir/state-NAME"
+      rm -f "${CODEX_HOME:-$HOME/.codex}/config.toml"
       echo "Removed global MCP server 'webtile-scrape'."; exit 0
     fi
     echo "No MCP server named 'webtile-scrape' found."; exit 0 ;;
@@ -109,40 +88,29 @@ echo "NAME: unexpected arguments: $*" >&2
 exit 2
 `,
 	"grok": `case "$1 $2" in
-  "mcp list")
-    case "$registered" in
-      1) echo '{"servers":[{"name":"webtile-scrape"}]}' ;;
-      unreadable) echo '{"other":1}' ;;
-      *) echo '{"servers":[]}' ;;
-    esac
-    exit 0 ;;
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
+    mkdir -p "$HOME/.grok"
+    printf '[mcp_servers.webtile-scrape]\ncommand = "%s"\nargs = ["mcp"]\n' "$FAKE_EXE" > "$HOME/.grok/config.toml"
     echo "Added MCP server webtile"; exit 0 ;;
   "mcp remove")
     printf '0\n' > "$dir/state-NAME"
+    rm -f "$HOME/.grok/config.toml"
     echo "Removed MCP server webtile"; exit 0 ;;
 esac
 echo "NAME: unexpected arguments: $*" >&2
 exit 2
 `,
 	"pi": `case "$1 $2" in
-  "mcp list")
-    if [ "$folder" = project ]; then
-      echo '{"servers":[{"name":"webtile-scrape","scope":"project","state":"connected"}],"errors":[]}'; exit 0
-    fi
-    case "$registered" in
-      1) echo '{"servers":[{"name":"webtile-scrape","scope":"global","state":"connected"}],"errors":[]}' ;;
-      noscope) echo '{"servers":[{"name":"webtile-scrape","state":"connected"}],"errors":[]}' ;;
-      *) echo '{"servers":[],"errors":[]}' ;;
-    esac
-    exit 0 ;;
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
+    mkdir -p "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+    printf '{"mcpServers":{"webtile-scrape":{"command":"%s","args":["mcp"]}}}\n' "$FAKE_EXE" > "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
     echo "Added global MCP server webtile"; exit 0 ;;
   "mcp remove")
     if [ "$registered" = 1 ] && [ ! -f "$dir/gone-NAME" ]; then
       printf '0\n' > "$dir/state-NAME"
+      rm -f "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
       echo "Removed global MCP server webtile"; exit 0
     fi
     echo 'No global MCP server named "webtile-scrape" in /fake/agent/mcp.json.' >&2; exit 1 ;;
@@ -160,7 +128,9 @@ case "$1 $2" in
     exit 0 ;;
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
-    if [ -n "$FAKE_OPENCODE_CONFIG" ]; then printf '{"mcp":{"servers":{"webtile-scrape":{"type":"local"}}}}' > "$FAKE_OPENCODE_CONFIG"; fi
+    cfg="${FAKE_OPENCODE_CONFIG:-$HOME/.config/opencode/opencode.json}"
+    mkdir -p "$(dirname "$cfg")"
+    printf '{"mcp":{"servers":{"webtile-scrape":{"type":"local","command":["%s","mcp"]}}}}' "$FAKE_EXE" > "$cfg"
     echo "Added MCP server webtile"; exit 0 ;;
 esac
 echo "NAME: unexpected arguments: $*" >&2
@@ -232,8 +202,13 @@ func newSetupFixture(t *testing.T, names ...string) setupFixture {
 	t.Setenv("LOCALAPPDATA", cacheDir)
 	t.Setenv("FAKE_TOOLS_DIR", dir)
 	f.project = callerDir
-	t.Setenv("FAKE_CALLER_DIR", callerDir)
 	t.Setenv("FAKE_OPENCODE_VERSION", "2.3.0")
+	t.Setenv("FAKE_EXE", f.exe)
+	// The fake tools write where the real ones do, so the variables that move those places must not leak in from the
+	// machine that runs the tests.
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "FAKE_OPENCODE_CONFIG"} {
+		t.Setenv(name, "")
+	}
 	return f
 }
 
@@ -244,7 +219,14 @@ func (f setupFixture) env() setupEnv {
 		home:         f.home,
 		userCacheDir: func() (string, error) { return f.cache, nil },
 		cwd:          f.project,
-		getenv:       func(string) string { return "" },
+		getenv: func(key string) string {
+			// The harness scan reads PATH from here; every other variable is unset.
+			if key == "PATH" {
+				return os.Getenv("PATH")
+			}
+			return ""
+		},
+		goos:         "linux",
 		lookPath:     exec.LookPath,
 		executable:   func() (string, error) { return f.exe, nil },
 		argv0:        f.exe,
@@ -367,10 +349,11 @@ func TestSetupPlanPrintsCommandsAndStopsWithoutTerminal(t *testing.T) {
 		"    claude mcp add --scope user webtile-scrape -- " + f.exe + " mcp",
 		"Codex CLI (codex): add",
 		"    codex mcp add webtile-scrape -- " + f.exe + " mcp",
+		"    set env_vars = [XDG_RUNTIME_DIR, XDG_DATA_HOME, XDG_CACHE_HOME, XDG_CONFIG_HOME] on [mcp_servers.webtile-scrape] in " + filepath.Join(f.home, ".codex", "config.toml"),
 		"Agent skill for Claude Code: add",
 		"    write " + filepath.Join(f.home, ".claude", "skills", "webtile-scrape", "SKILL.md"),
 		"Agent skill for Codex CLI: add",
-		"    write " + filepath.Join(f.home, ".agents", "skills", "webtile-scrape", "SKILL.md"),
+		"    write " + filepath.Join(f.home, ".codex", "skills", "webtile-scrape", "SKILL.md"),
 		"update check: off, not asked: no terminal to answer on. Turn it on with: webtile-scrape setup --update-check=on",
 		"No terminal to answer on, so nothing was changed. Run: '" + f.exe + "' setup --harness 'claude,codex' --yes",
 		"",
@@ -576,12 +559,12 @@ func TestSetupHangingToolTimesOut(t *testing.T) {
 	t.Cleanup(func() { setupToolTimeout = previous })
 
 	start := time.Now()
-	code, stdout, _ := f.run(f.env(), "--yes")
+	code, stdout, stderr := f.run(f.env(), "--yes")
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stdout, "did not answer within") {
-		t.Fatalf("stdout does not report the timeout:\n%s", stdout)
+	if !strings.Contains(stdout, "Claude Code (claude): failed") || !strings.Contains(stderr, "did not answer within") {
+		t.Fatalf("setup does not report the timeout (stdout %q, stderr %q)", stdout, stderr)
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("setup took %s, the timeout did not bound the hung tool", elapsed)
@@ -720,21 +703,81 @@ func TestSetupBrowserStatusReportsFoundBrowser(t *testing.T) {
 	}
 }
 
-// setupWriteState sets the registration state that the fake tool name reads on its next call: 1 for a webtile-scrape server in
-// the managed scope, or a tool-specific word such as noscope or unreadable.
+// setupUserConfigPath returns the file that setup reads for the user-scope entry of the named tool.
+func setupUserConfigPath(f setupFixture, name string) string {
+	switch name {
+	case "claude":
+		return filepath.Join(f.home, ".claude.json")
+	case "codex":
+		return filepath.Join(f.home, ".codex", "config.toml")
+	case "grok":
+		return filepath.Join(f.home, ".grok", "config.toml")
+	case "pi":
+		return filepath.Join(f.home, ".pi", "agent", "mcp.json")
+	default:
+		return filepath.Join(f.home, ".config", "opencode", "opencode.json")
+	}
+}
+
+// setupEntryFor returns the configuration text of the named tool with a webtile-scrape entry that runs command.
+func setupEntryFor(name, command string) string {
+	switch name {
+	case "codex":
+		return "[mcp_servers.webtile-scrape]\ncommand = \"" + command + "\"\nargs = [\"mcp\"]\nenv_vars = [\"XDG_RUNTIME_DIR\", \"XDG_DATA_HOME\", \"XDG_CACHE_HOME\", \"XDG_CONFIG_HOME\"]\n"
+	case "grok":
+		return "[mcp_servers.webtile-scrape]\ncommand = \"" + command + "\"\nargs = [\"mcp\"]\n"
+	case "opencode":
+		return `{"mcp":{"servers":{"webtile-scrape":{"type":"local","command":["` + command + `","mcp"]}}}}`
+	default:
+		return `{"mcpServers":{"webtile-scrape":{"command":"` + command + `","args":["mcp"]}}}`
+	}
+}
+
+// setupWriteFile writes content at path and creates its folders.
+func setupWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setupWriteState sets the registration of the named tool: 1 writes a webtile-scrape entry that runs the fixture binary into
+// the configuration file that setup reads, 0 removes the file, and corrupt writes a file that is not valid. The state file
+// that the fake tool reads is set to match, so that its add and remove answer as the real tool would.
 func setupWriteState(t *testing.T, f setupFixture, name, state string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(f.dir, "state-"+name), []byte(state+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	path := setupUserConfigPath(f, name)
+	switch state {
+	case "1":
+		setupWriteFile(t, path, setupEntryFor(name, f.exe))
+	case "corrupt":
+		setupWriteFile(t, path, "{ this is [ not valid = SECRET-TOKEN\n")
+	default:
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
 }
 
-// setupWriteFolder makes the named fake tool list a webtile-scrape entry in scope, visible only from the caller's folder, as a
-// project entry is.
-func setupWriteFolder(t *testing.T, f setupFixture, name, scope string) {
+// setupWriteFolder makes the named tool hold a webtile-scrape entry in the caller's folder, as a project entry does. Claude Code
+// keeps it in .mcp.json, Codex in .codex/config.toml, and Pi in .pi/mcp.json.
+func setupWriteFolder(t *testing.T, f setupFixture, name string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.dir, "folder-"+name), []byte(scope+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	switch name {
+	case "claude":
+		setupWriteFile(t, filepath.Join(f.project, ".mcp.json"), setupEntryFor(name, f.exe))
+	case "codex":
+		setupWriteFile(t, filepath.Join(f.project, ".codex", "config.toml"), setupEntryFor(name, f.exe))
+	case "pi":
+		setupWriteFile(t, filepath.Join(f.project, ".pi", "mcp.json"), setupEntryFor(name, f.exe))
+	default:
+		t.Fatalf("no project entry for %s", name)
 	}
 }
 
@@ -794,20 +837,18 @@ func (f setupFixture) assertManagedCallsRanInEmptyFolder() {
 	}
 }
 
-// setupScopeCase describes how one tool names the scopes of a webtile-scrape entry. folderScope is the scope that the note gives
-// an entry that only the caller's folder lists. noteWithBoth is false for Codex, whose list names no scope: when the
-// managed scope and the folder both hold the server, Codex's output cannot show the folder entry, so setup gives no note.
+// setupScopeCase describes one tool that can hold a webtile-scrape entry in the caller's folder. folderScope is the scope
+// that the note names for such an entry.
 type setupScopeCase struct {
-	tool         string
-	label        string
-	folderScope  string
-	noteWithBoth bool
+	tool        string
+	label       string
+	folderScope string
 }
 
 // setupScopeCases are the tools that can hold a webtile-scrape entry in the caller's folder.
 var setupScopeCases = []setupScopeCase{
-	{tool: "claude", label: "Claude Code (claude)", folderScope: "local", noteWithBoth: true},
-	{tool: "pi", label: "Pi (pi)", folderScope: "project", noteWithBoth: true},
+	{tool: "claude", label: "Claude Code (claude)", folderScope: "project"},
+	{tool: "pi", label: "Pi (pi)", folderScope: "project"},
 	{tool: "codex", label: "Codex CLI (codex)", folderScope: "project"},
 }
 
@@ -858,8 +899,8 @@ func TestSetupScopeEntries(t *testing.T) {
 
 		t.Run(c.tool+"/caller folder only", func(t *testing.T) {
 			f := newSetupFixture(t, c.tool)
-			setupWriteFolder(t, f, c.tool, c.folderScope)
-			note := scopeNote(c.folderScope)
+			setupWriteFolder(t, f, c.tool)
+			note := scopeNote([]string{c.folderScope})
 			env := f.env()
 
 			code, stdout, stderr := f.run(env, "--harness", c.tool, "--yes")
@@ -873,12 +914,7 @@ func TestSetupScopeEntries(t *testing.T) {
 				t.Fatalf("setup stdout does not add with the scope note:\n%s", stdout)
 			}
 
-			// Once the managed entry exists, Codex's output cannot name the folder entry, so only the note-capable tools
-			// show it on the undo plan.
-			undoNote := ""
-			if c.noteWithBoth {
-				undoNote = note
-			}
+			undoNote := note
 			code, stdout, stderr = f.run(env, "--harness", c.tool, "--undo", "--yes")
 			if code != 0 {
 				t.Fatalf("undo exit code = %d (stderr %q)", code, stderr)
@@ -910,14 +946,11 @@ func TestSetupScopeEntries(t *testing.T) {
 		t.Run(c.tool+"/both scopes", func(t *testing.T) {
 			f := newSetupFixture(t, c.tool)
 			setupWriteState(t, f, c.tool, "1")
-			setupWriteFolder(t, f, c.tool, c.folderScope)
-			note := scopeNote(c.folderScope)
+			setupWriteFolder(t, f, c.tool)
+			note := scopeNote([]string{c.folderScope})
 			env := f.env()
 
-			bothLine := c.label + ": already added, not touched"
-			if c.noteWithBoth {
-				bothLine += "; " + note
-			}
+			bothLine := c.label + ": already added, not touched; " + note
 			code, stdout, stderr := f.run(env, "--harness", c.tool, "--yes")
 			if code != 0 {
 				t.Fatalf("setup exit code = %d (stderr %q)", code, stderr)
@@ -941,10 +974,7 @@ func TestSetupScopeEntries(t *testing.T) {
 				t.Fatalf("re-run stdout does not say nothing to change:\n%s", stdout)
 			}
 
-			undoPlan := c.label + ": remove"
-			if c.noteWithBoth {
-				undoPlan += " (" + note + ")"
-			}
+			undoPlan := c.label + ": remove (" + note + ")"
 			code, stdout, stderr = f.run(env, "--harness", c.tool, "--undo", "--yes")
 			if code != 0 {
 				t.Fatalf("undo exit code = %d (stderr %q)", code, stderr)
@@ -1018,35 +1048,38 @@ func TestSetupRemoveOfMissingEntryIsNotRemoved(t *testing.T) {
 	}
 }
 
-func TestSetupPiEntryWithoutScopeFails(t *testing.T) {
+func TestSetupPiUnreadableConfigIsNotAddedBlind(t *testing.T) {
 	f := newSetupFixture(t, "pi")
-	setupWriteState(t, f, "pi", "noscope")
+	setupWriteState(t, f, "pi", "corrupt")
 
 	code, stdout, _ := f.run(f.env(), "--harness", "pi", "--yes")
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	if got := f.callsContaining("[add]"); len(got) != 0 {
-		t.Fatalf("pi was changed on an unreadable entry: %q", got)
+		t.Fatalf("pi was changed on an unreadable configuration: %q", got)
 	}
-	if !strings.Contains(stdout, "Pi (pi): failed, could not read pi's server list: the webtile-scrape entry has no scope") {
-		t.Fatalf("stdout does not refuse the entry:\n%s", stdout)
+	if !strings.Contains(stdout, "Pi (pi): failed, could not read pi's configuration: ") || !strings.Contains(stdout, "is not valid JSON") {
+		t.Fatalf("stdout does not refuse the unreadable file:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "SECRET-TOKEN") {
+		t.Fatalf("stdout quotes the file:\n%s", stdout)
 	}
 }
 
-func TestSetupGrokUnreadableListIsNotAddedBlind(t *testing.T) {
+func TestSetupGrokUnreadableConfigIsNotAddedBlind(t *testing.T) {
 	f := newSetupFixture(t, "grok")
-	setupWriteState(t, f, "grok", "unreadable")
+	setupWriteState(t, f, "grok", "corrupt")
 
 	code, stdout, _ := f.run(f.env(), "--harness", "grok", "--yes")
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	if got := f.callsContaining("[add]"); len(got) != 0 {
-		t.Fatalf("grok was changed on an unreadable server list: %q", got)
+		t.Fatalf("grok was changed on an unreadable configuration: %q", got)
 	}
-	if !strings.Contains(stdout, "Grok Build (grok): failed, could not read grok's server list:") {
-		t.Fatalf("stdout does not say the server list is unreadable:\n%s", stdout)
+	if !strings.Contains(stdout, "Grok Build (grok): failed, could not read grok's configuration: ") || !strings.Contains(stdout, "is not valid TOML") {
+		t.Fatalf("stdout does not say the configuration is unreadable:\n%s", stdout)
 	}
 }
 
@@ -1059,11 +1092,11 @@ func TestSetupInterruptIsNotATimeout(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stdout.String(), "claude was interrupted") {
-		t.Fatalf("stdout does not report the interrupt:\n%s", stdout.String())
+	if !strings.Contains(stderr.String(), "claude was interrupted") {
+		t.Fatalf("stderr does not report the interrupt:\n%s", stderr.String())
 	}
-	if strings.Contains(stdout.String(), "did not answer") {
-		t.Fatalf("an interrupt was reported as a timeout:\n%s", stdout.String())
+	if strings.Contains(stdout.String()+stderr.String(), "did not answer") {
+		t.Fatalf("an interrupt was reported as a timeout:\n%s%s", stdout.String(), stderr.String())
 	}
 	if got := f.callsContaining("[add]"); len(got) != 0 {
 		t.Fatalf("setup ran an add after the interrupt: %q", got)
@@ -1397,10 +1430,11 @@ func TestSetupRemovesIsolatedFolderAfterRun(t *testing.T) {
 		name     string
 		args     []string
 		failAdd  bool
+		noCalls  bool
 		wantCode int
 	}{
 		{name: "yes run", args: []string{"--harness", "claude", "--yes"}, wantCode: 0},
-		{name: "no terminal", args: []string{"--harness", "claude"}, wantCode: 0},
+		{name: "no terminal", args: []string{"--harness", "claude"}, noCalls: true, wantCode: 0},
 		{name: "failed tool", args: []string{"--harness", "claude", "--yes"}, failAdd: true, wantCode: 1},
 	}
 
@@ -1420,8 +1454,11 @@ func TestSetupRemovesIsolatedFolderAfterRun(t *testing.T) {
 			}
 
 			dirs := f.isolatedCallDirs()
-			if len(dirs) == 0 {
+			if len(dirs) == 0 && !tt.noCalls {
 				t.Fatalf("fake tool recorded no isolated folder call; calls = %q", f.calls())
+			}
+			if len(dirs) != 0 && tt.noCalls {
+				t.Fatalf("a run that only plans ran tool commands: %q", f.calls())
 			}
 			for _, dir := range dirs {
 				if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {

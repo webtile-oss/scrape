@@ -187,8 +187,10 @@ func TestSetupUpdateCheckRerunWithPendingToolDoesNotAskUpdateCheck(t *testing.T)
 	requireUpdateCheckSetting(t, path, boolPtr(false))
 }
 
-func TestSetupUpdateCheckYesFlagTurnsItOnWithoutAsking(t *testing.T) {
-	f := newSetupFixture(t)
+// TestSetupUpdateCheckYesFlagLeavesItOff checks that --yes never turns the daily release check on: it contacts GitHub, so
+// only --update-check=on or an answer of yes on the terminal enables it.
+func TestSetupUpdateCheckYesFlagLeavesItOff(t *testing.T) {
+	f := newSetupFixture(t, "claude")
 	env := f.env()
 	env.openTerminal = failTerminal(t, "--yes must not open the terminal")
 
@@ -199,10 +201,22 @@ func TestSetupUpdateCheckYesFlagTurnsItOnWithoutAsking(t *testing.T) {
 	if strings.Contains(stderr, "[Y/n]") {
 		t.Fatalf("--yes asked a question: %q", stderr)
 	}
-	requireUpdateCheckSetting(t, updateCheckSettingFile(t), boolPtr(true))
-	if !strings.Contains(stdout, "update check: on, saved in ") {
-		t.Fatalf("stdout does not say the check is on:\n%s", stdout)
+	requireUpdateCheckSetting(t, updateCheckSettingFile(t), nil)
+	for _, want := range []string{
+		"update check: off (not set); --yes never turns the daily release check on. Turn it on with: webtile-scrape setup --update-check=on",
+		"Claude Code (claude): added",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout does not contain %q:\n%s", want, stdout)
+		}
 	}
+
+	// A resolved on-state still comes from the file or the variable, never from --yes.
+	code, stdout, _ = f.run(env, "--yes", "--update-check=on")
+	if code != 0 || !strings.Contains(stdout, "update check: on, saved in ") {
+		t.Fatalf("--update-check=on with --yes: code %d, stdout:\n%s", code, stdout)
+	}
+	requireUpdateCheckSetting(t, updateCheckSettingFile(t), boolPtr(true))
 }
 
 func TestSetupUpdateCheckYesFlagRespectsExistingFile(t *testing.T) {
@@ -320,12 +334,12 @@ func TestSetupUpdateCheckDryRunWritesNothingAndAsksNothing(t *testing.T) {
 		{
 			name:    "absent without yes shows ask plan",
 			args:    []string{"--dry-run"},
-			wantOut: "update check: off; a real run asks about it, or turns it on with --yes",
+			wantOut: "update check: off; a real run asks about it, or turns it on with --update-check=on",
 		},
 		{
-			name:    "absent with yes shows planned on",
+			name:    "absent with yes stays off",
 			args:    []string{"--dry-run", "--yes"},
-			wantOut: "update check: would be set to on",
+			wantOut: "update check: off (not set); --yes never turns the daily release check on",
 		},
 		{
 			name:    "absent with explicit off shows planned off",

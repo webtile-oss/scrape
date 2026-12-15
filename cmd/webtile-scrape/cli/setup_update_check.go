@@ -39,8 +39,6 @@ type updateCheckAction int
 const (
 	// updateCheckDone means the status, dry-run plan, explicit flag write, or error was already handled.
 	updateCheckDone updateCheckAction = iota
-	// updateCheckWrite means setup should write {"enabled":true} when it runs (from --yes with no setting file).
-	updateCheckWrite
 	// updateCheckAsk means no setting file exists and WEBTILE_SCRAPE_UPDATE_CHECK is unset, so setup should ask on the terminal.
 	updateCheckAsk
 	// updateCheckRemove means --undo found an existing setting file to remove after confirmation.
@@ -122,15 +120,14 @@ func planUpdateCheck(env setupEnv, req updateCheckRequest, stdout io.Writer) upd
 		return updateCheckPlan{action: updateCheckDone}
 	}
 
+	// --yes answers the questions about the agent tools. It never answers this one: the daily release check contacts GitHub,
+	// so it stays off until --update-check=on or a "y" on the terminal turns it on.
 	if req.yes {
-		if req.dry {
-			_, _ = fmt.Fprintf(stdout, "update check: would be set to on in %s\n", path)
-			return updateCheckPlan{action: updateCheckDone}
-		}
-		return updateCheckPlan{action: updateCheckWrite, path: path, envValue: envValue}
+		_, _ = fmt.Fprintln(stdout, "update check: off (not set); --yes never turns the daily release check on. Turn it on with: webtile-scrape setup --update-check=on")
+		return updateCheckPlan{action: updateCheckDone}
 	}
 	if req.dry {
-		_, _ = fmt.Fprintln(stdout, "update check: off; a real run asks about it, or turns it on with --yes")
+		_, _ = fmt.Fprintln(stdout, "update check: off; a real run asks about it, or turns it on with --update-check=on")
 		return updateCheckPlan{action: updateCheckDone}
 	}
 	return updateCheckPlan{action: updateCheckAsk, path: path, envValue: envValue}

@@ -21,6 +21,11 @@ func agentsSkill(base string) string {
 	return filepath.Join(base, ".agents", "skills", "webtile-scrape", "SKILL.md")
 }
 
+// codexSkill is the skill that Codex reads from its own folder: <home>/.codex/skills, or $CODEX_HOME/skills.
+func codexSkill(base string) string {
+	return filepath.Join(base, ".codex", "skills", "webtile-scrape", "SKILL.md")
+}
+
 // readSkill returns the content at path, or fails the test.
 func readSkill(t *testing.T, path string) []byte {
 	t.Helper()
@@ -66,7 +71,7 @@ func TestSetupSkillWritesTheUserSkillForInstalledTools(t *testing.T) {
 		t.Fatalf("the rendered skill does not name the command %s", f.exe)
 	}
 	piSkill := filepath.Join(f.home, ".pi", "agent", "skills", "webtile-scrape", "SKILL.md")
-	for _, path := range []string{claudeSkill(f.home), piSkill, agentsSkill(f.home)} {
+	for _, path := range []string{claudeSkill(f.home), piSkill, codexSkill(f.home)} {
 		if got := readSkill(t, path); !bytes.Equal(got, want) {
 			t.Fatalf("%s holds\n%s\nwant\n%s", path, got, want)
 		}
@@ -93,7 +98,7 @@ func TestSetupSkillWritesTheUserSkillForInstalledTools(t *testing.T) {
 	requireLines(t, stdout,
 		"Agent skill for Claude Code: up to date in "+claudeSkill(f.home)+", not touched",
 		"Agent skill for Pi: up to date in "+piSkill+", not touched",
-		"Agent skill for Codex CLI: up to date in "+agentsSkill(f.home)+", not touched",
+		"Agent skill for Codex CLI: up to date in "+codexSkill(f.home)+", not touched",
 		"nothing to change")
 }
 
@@ -134,13 +139,13 @@ func TestSetupSkillLeavesFilesItDidNotWrite(t *testing.T) {
 	env := f.env()
 	mine := "---\nname: webtile-scrape\ndescription: my own notes\n---\n\nmine\n"
 	writeFile(t, claudeSkill(f.home), mine)
-	// The .agents folder is a link to a folder elsewhere, so setup must not write through it.
+	// The Codex skill folder is a link to a folder elsewhere, so setup must not write through it.
 	elsewhere := filepath.Join(f.dir, "elsewhere")
 	writeFile(t, filepath.Join(elsewhere, "SKILL.md"), mine)
-	if err := os.MkdirAll(filepath.Join(f.home, ".agents", "skills"), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.home, ".codex", "skills"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(elsewhere, filepath.Dir(agentsSkill(f.home))); err != nil {
+	if err := os.Symlink(elsewhere, filepath.Dir(codexSkill(f.home))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +156,7 @@ func TestSetupSkillLeavesFilesItDidNotWrite(t *testing.T) {
 		}
 		requireLines(t, stdout,
 			"Agent skill for Claude Code: skipped, "+claudeSkill(f.home)+" was not written by setup, not touched",
-			"Agent skill for Codex CLI: skipped, "+filepath.Dir(agentsSkill(f.home))+" is a link, not touched")
+			"Agent skill for Codex CLI: skipped, "+filepath.Dir(codexSkill(f.home))+" is a link, not touched")
 		for _, path := range []string{claudeSkill(f.home), filepath.Join(elsewhere, "SKILL.md")} {
 			if got := string(readSkill(t, path)); got != mine {
 				t.Fatalf("%v: %s was changed to\n%s", args, path, got)
@@ -189,7 +194,7 @@ func TestSetupSkillUndoRemovesOnlyWhatSetupWrote(t *testing.T) {
 		t.Fatalf("setup exit code = %d (stderr %q)", code, stderr)
 	}
 	// A file of the user's next to the managed skill keeps its folder.
-	extra := filepath.Join(filepath.Dir(agentsSkill(f.home)), "notes.md")
+	extra := filepath.Join(filepath.Dir(codexSkill(f.home)), "notes.md")
 	writeFile(t, extra, "mine\n")
 
 	code, stdout, stderr := f.run(env, "--undo", "--yes")
@@ -205,7 +210,7 @@ func TestSetupSkillUndoRemovesOnlyWhatSetupWrote(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.home, ".claude", "skills")); err != nil {
 		t.Fatalf("the skills folder itself was removed: %v", err)
 	}
-	if _, err := os.Stat(agentsSkill(f.home)); !os.IsNotExist(err) {
+	if _, err := os.Stat(codexSkill(f.home)); !os.IsNotExist(err) {
 		t.Fatalf("the managed skill was not removed: %v", err)
 	}
 	if got := string(readSkill(t, extra)); got != "mine\n" {
@@ -375,5 +380,103 @@ func TestSkillNamesOnlyRealCommandsAndFlags(t *testing.T) {
 		if !strings.Contains(src, "webtile-scrape "+want) {
 			t.Errorf("the skill does not show webtile-scrape %s", want)
 		}
+	}
+}
+
+func TestSetupSkillForCodexFollowsCodexHome(t *testing.T) {
+	f := newSetupFixture(t, "codex")
+	codexHome := filepath.Join(f.dir, "codex-home")
+	env := f.env()
+	base := env.getenv
+	env.getenv = func(key string) string {
+		if key == "CODEX_HOME" {
+			return codexHome
+		}
+		return base(key)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+
+	code, stdout, stderr := f.run(env, "--yes")
+	if code != 0 {
+		t.Fatalf("exit code = %d (stderr %q)", code, stderr)
+	}
+	want := filepath.Join(codexHome, "skills", "webtile-scrape", "SKILL.md")
+	requireLines(t, stdout, "Agent skill for Codex CLI: add", "    write "+want, "Agent skill for Codex CLI: added")
+	if got := readSkill(t, want); !bytes.Equal(got, agentskill.Render(f.exe)) {
+		t.Fatalf("%s holds\n%s", want, got)
+	}
+	for _, stray := range []string{codexSkill(f.home), agentsSkill(f.home)} {
+		if _, err := os.Stat(stray); !os.IsNotExist(err) {
+			t.Fatalf("%s exists although CODEX_HOME moves Codex's skills: %v", stray, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(codexHome, "config.toml")); err != nil {
+		t.Fatalf("codex mcp add did not write the configuration into CODEX_HOME: %v", err)
+	}
+}
+
+func TestSetupSkillForCodexResolvesARelativeCodexHome(t *testing.T) {
+	f := newSetupFixture(t, "codex")
+	env := f.env()
+	base := env.getenv
+	env.getenv = func(key string) string {
+		if key == "CODEX_HOME" {
+			return "rel-codex"
+		}
+		return base(key)
+	}
+	t.Setenv("CODEX_HOME", "rel-codex")
+
+	code, stdout, stderr := f.run(env, "--yes")
+	if code != 0 {
+		t.Fatalf("exit code = %d (stderr %q)", code, stderr)
+	}
+	want := filepath.Join(f.project, "rel-codex", "skills", "webtile-scrape", "SKILL.md")
+	requireLines(t, stdout, "    write "+want, "Codex CLI (codex): added")
+	if _, err := os.Stat(filepath.Join(f.project, "rel-codex", "config.toml")); err != nil {
+		t.Fatalf("the tool wrote its configuration somewhere other than the resolved folder: %v", err)
+	}
+	if !strings.Contains(stdout, "CODEX_HOME is a relative path") {
+		t.Fatalf("stdout does not warn about the relative CODEX_HOME:\n%s", stdout)
+	}
+}
+
+func TestSetupSkillRemovesTheOlderCodexCopyInTheSharedFolder(t *testing.T) {
+	f := newSetupFixture(t, "codex")
+	env := f.env()
+	// An earlier setup wrote the Codex skill into the shared .agents folder.
+	writeFile(t, agentsSkill(f.home), string(agentskill.Render(f.exe)))
+
+	code, stdout, stderr := f.run(env, "--yes")
+	if code != 0 {
+		t.Fatalf("exit code = %d (stderr %q)", code, stderr)
+	}
+	requireLines(t, stdout,
+		"Agent skill for Codex CLI (previous location): remove",
+		"    delete "+agentsSkill(f.home),
+		"Agent skill for Codex CLI (previous location): removed",
+		"Agent skill for Codex CLI: added")
+	if _, err := os.Stat(agentsSkill(f.home)); !os.IsNotExist(err) {
+		t.Fatalf("the older copy was not removed: %v", err)
+	}
+	readSkill(t, codexSkill(f.home))
+
+	// A shared-folder file that the user wrote is left alone.
+	writeFile(t, agentsSkill(f.home), "---\nname: webtile-scrape\n---\nmine\n")
+	_, stdout, _ = f.run(env, "--yes")
+	if strings.Contains(stdout, "previous location") {
+		t.Fatalf("a file that setup did not write is planned for removal:\n%s", stdout)
+	}
+}
+
+func TestSetupSkillKeepsTheSharedCopyWhenAnotherToolReadsIt(t *testing.T) {
+	f := newSetupFixture(t, "codex", "pi")
+	env := f.env()
+	code, stdout, stderr := f.run(env, "--yes", "--harness", "codex")
+	if code != 0 {
+		t.Fatalf("exit code = %d (stderr %q)", code, stderr)
+	}
+	if strings.Contains(stdout, "previous location") {
+		t.Fatalf("stdout:\n%s", stdout)
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/webtile-oss/scrape/internal/brand"
 	"github.com/webtile-oss/scrape/internal/browser"
+	"github.com/webtile-oss/scrape/internal/harnesscan"
 )
 
 // setupServerName is the MCP server name that every tool gets. setupMCPArg is the argument that starts the stdio server
@@ -48,7 +49,13 @@ type setupEnv struct {
 	userCacheDir func() (string, error)
 	// getenv reads an environment variable, as os.Getenv does.
 	getenv func(string) string
-	// lookPath resolves a command name on PATH.
+	// environ returns the whole environment as KEY=value entries, as os.Environ does. It is the base of the environment
+	// of the tool commands. Nil means os.Environ.
+	environ func() []string
+	// goos is the operating system, as runtime.GOOS reports it. Empty means linux.
+	goos string
+	// lookPath resolves a command name on PATH. setup uses it to find out whether PATH resolves this binary; the agent
+	// tools are found by the harness scan.
 	lookPath func(string) (string, error)
 	// executable returns the path of the running binary, as os.Executable does.
 	executable func() (string, error)
@@ -87,6 +94,8 @@ func defaultSetupEnv() setupEnv {
 		userCacheDir: os.UserCacheDir,
 		cwd:          cwd,
 		getenv:       os.Getenv,
+		environ:      os.Environ,
+		goos:         runtime.GOOS,
 		lookPath:     exec.LookPath,
 		executable:   os.Executable,
 		argv0:        argv0,
@@ -123,6 +132,8 @@ type setupPlan struct {
 	detail string
 	steps  []setupStep
 	next   string
+	// notes are warnings from the harness scan that the user should read next to the plan.
+	notes []string
 }
 
 // setupStep is one command or file change of a plan. show is how the user reads it; run performs it.
@@ -133,8 +144,16 @@ type setupStep struct {
 
 // setupRun carries the settings of one setup invocation into planning and execution.
 type setupRun struct {
-	env        setupEnv
-	command    string
+	env     setupEnv
+	command string
+	// skillCommand is the command that the agent skill names. It is command, except that on macOS it stays the bare name
+	// when PATH resolves it, because an agent runs shell commands with the user's PATH.
+	skillCommand string
+	// scan is what the read-only harness scan found. Every question about the state of a tool is answered from it, and no
+	// tool command is run to ask.
+	scan harnesscan.Result
+	// childEnv is the environment of the tool commands that change configuration.
+	childEnv   []string
 	dry        bool
 	undo       bool
 	piExposure string
@@ -227,13 +246,26 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		_, _ = fmt.Fprintln(stderr, "webtile-scrape: setup refuses to run as root because it would configure root's agents; run it as your user, or pass --allow-root")
 		return exitUsage
 	}
-	command, err := setupCommand(env)
+	command, skillCommand, err := setupCommands(env)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)
 		return exitFailure
 	}
 
-	run := setupRun{env: env, command: command, dry: *dry, undo: *undo, piExposure: piExp}
+	environ := os.Environ
+	if env.environ != nil {
+		environ = env.environ
+	}
+	run := setupRun{
+		env:          env,
+		command:      command,
+		skillCommand: skillCommand,
+		scan:         harnesscan.Scan(setupProduct(), env.scanEnv()),
+		childEnv:     setupChildEnv(environ(), env.cwd, env.home, env.goos),
+		dry:          *dry,
+		undo:         *undo,
+		piExposure:   piExp,
+	}
 	if !*dry {
 		isolated, mkErr := createSetupFolder(env)
 		if mkErr != nil {
@@ -248,7 +280,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 		plans = append(plans, run.planTool(ctx, tool))
 	}
 	plans = append(plans, run.planSkills(tools, *skill)...)
-	writeSetupPlan(stdout, command, plans)
+	writeSetupPlan(stdout, command, env.goos, plans)
 	failures := countSetupState(plans, setupFailed)
 	ucPlan := planUpdateCheck(env, updateCheckRequest{value: updateCheckValue, yes: *yes, undo: *undo, dry: *dry}, stdout)
 	if ucPlan.failed {
@@ -256,7 +288,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	}
 
 	if *dry {
-		_, _ = fmt.Fprintln(stdout, "dry run: no tool command was run and no file was changed. The already-added checks and the opencode version check run only on a real run.")
+		_, _ = fmt.Fprintln(stdout, "dry run: no tool command was run and no file was changed. The opencode version check runs only on a real run, just before the opencode add.")
 		return setupExit(failures)
 	}
 
@@ -292,10 +324,6 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 
 	if changes == 0 {
 		switch ucPlan.action {
-		case updateCheckWrite:
-			if writeUpdateCheck(ucPlan.path, true, ucPlan.envValue, false, stdout) {
-				failures++
-			}
 		case updateCheckAsk:
 			tty, err := env.openTerminal()
 			if err != nil {
@@ -344,10 +372,6 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 
 	failures += applySetupPlans(ctx, plans, false, stdout, stderr)
 	switch ucPlan.action {
-	case updateCheckWrite:
-		if writeUpdateCheck(ucPlan.path, true, ucPlan.envValue, false, stdout) {
-			failures++
-		}
 	case updateCheckAsk:
 		if askAndWriteUpdateCheck(ucPlan, ttyReader, stdout, stderr) {
 			failures++
@@ -359,12 +383,17 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 // applySetupPlans runs the planned add or remove steps for each tool in setupChange state and returns how many tools failed.
 func applySetupPlans(ctx context.Context, plans []setupPlan, undo bool, stdout, stderr io.Writer) int {
 	failures := 0
-	for _, p := range plans {
+	for i := range plans {
+		p := plans[i]
 		if p.state != setupChange {
 			continue
 		}
 		err := runSetupSteps(ctx, p.steps)
+		var skip *setupSkip
 		switch {
+		case errors.As(err, &skip):
+			plans[i].state, plans[i].detail = setupSkipped, skip.reason
+			_, _ = fmt.Fprintf(stdout, "%s: skipped, %s\n", p.label, skip.reason)
 		case errors.Is(err, errAlreadyAdded):
 			_, _ = fmt.Fprintf(stdout, "%s: already added, not touched\n", p.label)
 		case errors.Is(err, errNotAdded):
@@ -373,7 +402,7 @@ func applySetupPlans(ctx context.Context, plans []setupPlan, undo bool, stdout, 
 			failures++
 			_, _ = fmt.Fprintf(stdout, "%s: failed\n", p.label)
 			_, _ = fmt.Fprintf(stderr, "webtile-scrape: setup: %s: %v\n", p.label, err)
-		case undo:
+		case undo || p.verb == "remove":
 			_, _ = fmt.Fprintf(stdout, "%s: removed\n", p.label)
 		case p.verb == "update":
 			_, _ = fmt.Fprintf(stdout, "%s: updated\n", p.label)
@@ -512,17 +541,50 @@ func selectSetupTools(list string) ([]setupTool, error) {
 	return selected, nil
 }
 
-// setupCommand returns the command that setup registers for the running binary. It is the bare name when PATH resolves
-// that name to this binary, so the registration survives updates. Otherwise it is the path the binary was started from,
-// with symlinks left unresolved, so that a link such as a Homebrew one keeps pointing at the link.
-func setupCommand(env setupEnv) (string, error) {
+// setupCommands returns the command that setup registers for the running binary, and the command that the agent skill
+// names.
+//
+// Off macOS the command is the bare name when PATH resolves that name to this binary, so the registration survives
+// updates. On macOS it is the stable absolute path instead: an app started from the desktop gets PATH=/usr/bin:/bin and
+// cannot resolve a bare name (exit status 127). The path keeps symbolic links unresolved, so a Homebrew link such as
+// /opt/homebrew/bin/webtile-scrape stays the link and never becomes a Cellar path that the next upgrade removes.
+// Otherwise the command is the path that the binary was started from, or its executable path.
+//
+// The skill names the bare name whenever PATH resolves it, because an agent runs shell commands with the user's PATH.
+func setupCommands(env setupEnv) (registered, skill string, err error) {
 	exe, err := env.executable()
 	if err != nil {
-		return "", fmt.Errorf("cannot locate this binary: %w", err)
+		return "", "", fmt.Errorf("cannot locate this binary: %w", err)
 	}
-	if found, err := env.lookPath(setupBareCommand); err == nil && sameFile(found, exe) {
-		return setupBareCommand, nil
+	bareOnPath := false
+	if found, lerr := env.lookPath(setupBareCommand); lerr == nil && sameFile(found, exe) {
+		bareOnPath = true
 	}
+	registered, err = absoluteSetupCommand(env, exe)
+	if err != nil {
+		return "", "", err
+	}
+	if bareOnPath {
+		skill = setupBareCommand
+		if env.goos != "darwin" {
+			registered = setupBareCommand
+		}
+	} else {
+		skill = registered
+	}
+	return registered, skill, nil
+}
+
+// setupCommand returns the command that setup registers for the running binary.
+func setupCommand(env setupEnv) (string, error) {
+	registered, _, err := setupCommands(env)
+	return registered, err
+}
+
+// absoluteSetupCommand returns the absolute path to register for the binary at exe, with symbolic links left alone: the
+// path that the binary was started from when it names the same file, else, on macOS, the Homebrew or per-user link that
+// names it, else exe itself.
+func absoluteSetupCommand(env setupEnv, exe string) (string, error) {
 	started := env.argv0
 	if !strings.ContainsAny(started, `/\`) {
 		resolved, err := env.lookPath(started)
@@ -535,6 +597,13 @@ func setupCommand(env setupEnv) (string, error) {
 	if started != "" {
 		if abs, err := filepath.Abs(started); err == nil && sameFile(abs, exe) {
 			return abs, nil
+		}
+	}
+	if env.goos == "darwin" {
+		for _, dir := range darwinToolDirs(env.home) {
+			if link := filepath.Join(dir, setupBareCommand); sameFile(link, exe) {
+				return link, nil
+			}
 		}
 	}
 	return filepath.Abs(exe)
@@ -553,43 +622,30 @@ func sameFile(a, b string) bool {
 	return os.SameFile(infoA, infoB)
 }
 
-// planTool returns what setup does for tool. A dry run runs no tool command; it shows the command that a real run runs.
+// planTool returns what setup does for tool. The state of the tool comes from the harness scan: no tool command runs to ask
+// for it, so a plan, a dry run and an undo start no MCP server and leave no file behind. A dry run also runs nothing else;
+// it shows the command that a real run runs.
 func (r setupRun) planTool(ctx context.Context, tool setupTool) setupPlan {
-	bin, err := r.env.lookPath(tool.bin)
-	if err != nil {
+	h := r.scan.Harness(tool.name)
+	if h == nil || !h.Installed {
 		if tool.cursorFallback {
 			return r.planCursor(tool)
 		}
 		return setupPlan{label: tool.label, state: setupSkipped, detail: tool.bin + " is not on PATH"}
 	}
+	bin := toolBinary(h)
 	if r.dry {
-		return r.planDry(tool, bin)
+		return r.planDry(tool, h, bin)
 	}
 
-	p := setupPlan{label: tool.label, next: tool.next}
-	if tool.gate != nil && !r.undo {
-		reason, err := tool.gate(ctx, r.isolated, bin)
-		if err != nil {
-			return failedPlan(p, "could not check the version: "+err.Error())
-		}
-		if reason != "" {
-			p.state = setupSkipped
-			p.detail = reason + ", or add it by hand with: " + quoteCommand(append([]string{tool.bin}, r.toolAddArgs(tool)...))
-			return p
-		}
+	p := setupPlan{label: tool.label, next: tool.next, notes: planNotes(h)}
+	if problem := h.UserFileProblem(); problem != nil {
+		return failedPlan(p, fmt.Sprintf("could not read %s's configuration: %s", tool.bin, problem.Message))
 	}
-
-	res, err := runSetupTool(ctx, r.isolated, bin, tool.checkArgs)
-	if err != nil {
-		return failedPlan(p, "could not read the current state: "+err.Error())
-	}
-	found, err := tool.present(res)
-	if err != nil {
-		return failedPlan(p, fmt.Sprintf("could not read %s's %s: %v", tool.bin, tool.listName, err))
-	}
-	note := scopeNote(r.callerFolderScope(ctx, tool, bin, found))
+	user := h.User()
+	note := scopeNote(plannedScopes(h))
 	if r.undo {
-		if !found.registered {
+		if user == nil {
 			p.state = setupUnchanged
 			p.detail = withNote("not added, nothing to remove", note)
 			return p
@@ -604,39 +660,108 @@ func (r setupRun) planTool(ctx context.Context, tool setupTool) setupPlan {
 		p.steps = []setupStep{r.commandStep(tool, bin, "remove", tool.removeArgs)}
 		return p
 	}
-	if found.registered {
-		p.state = setupUnchanged
-		p.detail = withNote("already added, not touched", note)
-		return p
+	if user != nil {
+		return r.planRegistered(tool, h, bin, user, p, note)
 	}
+
 	p.state, p.verb = setupChange, "add"
 	p.detail = note
-	p.steps = []setupStep{r.commandStep(tool, bin, "add", r.toolAddArgs(tool))}
+	p.steps = r.addSteps(tool, h, bin)
+	if tool.gate != nil {
+		p.steps = append([]setupStep{r.gateStep(tool, bin)}, p.steps...)
+	}
 	return p
 }
 
-// callerFolderScope returns the scope of a webtile-scrape server that the caller's folder lists and the empty folder does not,
-// or "" when there is none. It runs the tool's check once more in the caller's folder. A check that cannot be read gives
-// "": the note is advice, so it never changes the exit code.
-func (r setupRun) callerFolderScope(ctx context.Context, tool setupTool, bin string, managed setupPresence) string {
-	if r.env.cwd == "" {
-		return ""
+// setupSkip is the result of a step that finds the tool unable to take the server yet. It is not a failure: setup prints
+// the reason and the command to run by hand, and the exit status stays 0.
+type setupSkip struct{ reason string }
+
+func (e *setupSkip) Error() string { return e.reason }
+
+// gateStep returns the step that checks, just before an add, that the tool can take the server (for opencode, its
+// version). It runs only when the add runs, because reading a version starts the tool, and planning starts no tool.
+func (r setupRun) gateStep(tool setupTool, bin string) setupStep {
+	return setupStep{
+		show: quoteCommand([]string{tool.bin, "--version"}) + " (checked before the add)",
+		run: func(ctx context.Context) error {
+			reason, err := tool.gate(ctx, r.isolated, bin, r.childEnv)
+			if err != nil {
+				return fmt.Errorf("could not check the version: %w", err)
+			}
+			if reason != "" {
+				return &setupSkip{reason: reason + ", or add it by hand with: " + quoteCommand(append([]string{tool.bin}, r.toolAddArgs(tool)...))}
+			}
+			return nil
+		},
 	}
-	res, err := runSetupTool(ctx, r.env.cwd, bin, tool.checkArgs)
-	if err != nil {
-		return ""
+}
+
+// planRegistered plans a tool that already holds the server in the user scope. The entry is left alone, unless it cannot
+// start the server (its command does not exist, or is a bare name that a desktop-launched tool cannot resolve) or, for
+// Codex, it does not pass the runtime and data folder variables on. A tool that the user switched off stays off.
+func (r setupRun) planRegistered(tool setupTool, h *harnesscan.Harness, bin string, user *harnesscan.Server, p setupPlan, note string) setupPlan {
+	if reason := brokenEntryReason(user, r.env.goos); reason != "" && tool.repair {
+		p.state, p.verb = setupChange, "update"
+		p.detail = withNote("the registered entry is replaced: "+reason, note)
+		p.steps = r.repairSteps(tool, h, bin)
+		return p
 	}
-	here, err := tool.present(res)
-	if err != nil {
-		return ""
+	if missing := missingForwardedEnv(user); tool.forwardEnv && len(missing) > 0 && !user.Disabled {
+		p.state, p.verb = setupChange, "update"
+		p.detail = withNote("the entry does not pass "+strings.Join(missing, ", ")+" to the server, so the server and the command line can use different folders", note)
+		p.steps = []setupStep{r.forwardEnvStep(h)}
+		return p
 	}
-	if here.otherScope != "" {
-		return here.otherScope
+	p.state = setupUnchanged
+	p.detail = withNote("already added, not touched", note)
+	return p
+}
+
+// addSteps returns the steps that add the server with tool: its add command and, for a tool that needs it, the variables
+// that the entry passes on to the server.
+func (r setupRun) addSteps(tool setupTool, h *harnesscan.Harness, bin string) []setupStep {
+	steps := []setupStep{r.commandStep(tool, bin, "add", r.toolAddArgs(tool))}
+	if tool.forwardEnv {
+		steps = append(steps, r.forwardEnvStep(h))
 	}
-	if tool.folderScope != "" && here.registered && !managed.registered {
-		return tool.folderScope
+	return steps
+}
+
+// repairSteps returns the steps that replace a registered entry. A tool whose add fails for an existing entry removes it
+// first.
+func (r setupRun) repairSteps(tool setupTool, h *harnesscan.Harness, bin string) []setupStep {
+	steps := r.addSteps(tool, h, bin)
+	if !tool.removeFirst || tool.removeArgs == nil {
+		return steps
 	}
-	return ""
+	remove := r.commandStep(tool, bin, "remove", tool.removeArgs)
+	return append([]setupStep{{
+		show: remove.show,
+		run: func(ctx context.Context) error {
+			if err := remove.run(ctx); err != nil && !errors.Is(err, errNotAdded) {
+				return err
+			}
+			return nil
+		},
+	}}, steps...)
+}
+
+// forwardEnvStep returns the step that makes the Codex entry pass the runtime and data folder variables on to the server.
+func (r setupRun) forwardEnvStep(h *harnesscan.Harness) setupStep {
+	path := ""
+	if len(h.UserFiles) > 0 {
+		path = h.UserFiles[0]
+	}
+	return setupStep{
+		show: fmt.Sprintf("set env_vars = [%s] on [mcp_servers.%s] in %s", strings.Join(codexForwardedEnv, ", "), setupServerName, path),
+		run: func(context.Context) error {
+			if path == "" {
+				return errors.New("the Codex configuration file is unknown")
+			}
+			return editCodexEnvVars(path, codexForwardedEnv, r.env.scanEnv())
+		},
+	}
 }
 
 // withNote appends note to detail after a semicolon, or returns detail alone when note is "".
@@ -648,7 +773,7 @@ func withNote(detail, note string) string {
 }
 
 // planDry returns the plan of a dry run for a tool that is installed: the command that a real run would run.
-func (r setupRun) planDry(tool setupTool, bin string) setupPlan {
+func (r setupRun) planDry(tool setupTool, h *harnesscan.Harness, bin string) setupPlan {
 	p := setupPlan{label: tool.label, state: setupChange, next: tool.next}
 	args := r.toolAddArgs(tool)
 	p.verb = "add"
@@ -663,6 +788,9 @@ func (r setupRun) planDry(tool setupTool, bin string) setupPlan {
 	}
 	p.detail = "whether " + setupServerName + " is already registered is checked on a real run"
 	p.steps = []setupStep{r.commandStep(tool, bin, p.verb, args)}
+	if tool.forwardEnv && !r.undo {
+		p.steps = append(p.steps, r.forwardEnvStep(h))
+	}
 	return p
 }
 
@@ -764,7 +892,7 @@ func (r setupRun) commandStep(tool setupTool, bin, verb string, args []string) s
 	return setupStep{
 		show: quoteCommand(append([]string{tool.bin}, args...)),
 		run: func(ctx context.Context) error {
-			res, err := runSetupTool(ctx, r.isolated, bin, args)
+			res, err := runSetupTool(ctx, r.isolated, bin, args, r.childEnv)
 			if err != nil {
 				return err
 			}
@@ -795,12 +923,12 @@ func (r setupRun) verifiedAddStep(tool setupTool, bin string, args []string) set
 			if err != nil {
 				return fmt.Errorf("back up the %s config before adding: %w", tool.bin, err)
 			}
-			res, err := runSetupTool(ctx, r.isolated, bin, args)
+			res, err := runSetupTool(ctx, r.isolated, bin, args, r.childEnv)
 			if err == nil && res.exitCode != 0 {
 				err = res.describe(fmt.Sprintf("%s exited with status %d", tool.bin, res.exitCode))
 			}
 			if err == nil {
-				err = verifyOpencodeReaders(ctx, r.isolated, opencodeBinaries(r.env, bin))
+				err = verifyOpencodeReaders(ctx, r.isolated, opencodeBinaries(r.env, bin), r.childEnv)
 			}
 			if err == nil {
 				return nil
@@ -864,9 +992,10 @@ func countSetupState(plans []setupPlan, state setupState) int {
 	return n
 }
 
-// writeSetupPlan prints the command that setup registers and, for each tool, what setup does.
-func writeSetupPlan(w io.Writer, command string, plans []setupPlan) {
-	_, _ = fmt.Fprintf(w, "command: %s\n", describeSetupCommand(command))
+// writeSetupPlan prints the command that setup registers and, for each tool, what setup does, followed by the warnings of
+// the harness scan about that tool.
+func writeSetupPlan(w io.Writer, command, goos string, plans []setupPlan) {
+	_, _ = fmt.Fprintf(w, "command: %s\n", describeSetupCommand(command, goos))
 	for _, p := range plans {
 		switch p.state {
 		case setupChange:
@@ -887,15 +1016,22 @@ func writeSetupPlan(w io.Writer, command string, plans []setupPlan) {
 		case setupFailed:
 			_, _ = fmt.Fprintf(w, "%s: failed, %s\n", p.label, p.detail)
 		}
+		for _, note := range p.notes {
+			_, _ = fmt.Fprintf(w, "    note: %s\n", note)
+		}
 	}
 }
 
 // describeSetupCommand explains which command setup registers.
-func describeSetupCommand(command string) string {
-	if command == setupBareCommand {
+func describeSetupCommand(command, goos string) string {
+	switch {
+	case command == setupBareCommand:
 		return "webtile-scrape (PATH resolves it to this binary, so the name survives updates)"
+	case goos == "darwin":
+		return command + " (absolute path: a tool started from the macOS desktop has no shell PATH, so a bare name would fail)"
+	default:
+		return command + " (this binary; webtile-scrape is not on PATH as this binary)"
 	}
-	return command + " (this binary; webtile-scrape is not on PATH as this binary)"
 }
 
 // quoteCommand joins argv for display. An argument with a space is wrapped in double quotes.

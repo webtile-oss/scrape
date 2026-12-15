@@ -225,7 +225,7 @@ type Result struct {
 }
 
 // Harness returns the harness with the given name, or nil.
-func (r *Result) Harness(name string) *Harness {
+func (r Result) Harness(name string) *Harness {
 	for i := range r.Harnesses {
 		if r.Harnesses[i].Name == name {
 			return &r.Harnesses[i]
@@ -235,7 +235,7 @@ func (r *Result) Harness(name string) *Harness {
 }
 
 // Findings returns every finding of every harness, in harness order.
-func (r *Result) Findings() []Finding {
+func (r Result) Findings() []Finding {
 	var all []Finding
 	for _, h := range r.Harnesses {
 		all = append(all, h.Findings...)

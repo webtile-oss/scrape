@@ -22,6 +22,7 @@ import (
 	"github.com/webtile-oss/scrape/internal/browser"
 	"github.com/webtile-oss/scrape/internal/config"
 	"github.com/webtile-oss/scrape/internal/daemon"
+	"github.com/webtile-oss/scrape/internal/harnesscan"
 	"github.com/webtile-oss/scrape/internal/netutil"
 	"github.com/webtile-oss/scrape/internal/scheduler"
 	"github.com/webtile-oss/scrape/internal/service"
@@ -75,6 +76,8 @@ type doctorHost struct {
 	daemonInspect func() daemon.Status
 	// mcpStart starts "<binary> mcp" as a harness does and calls a tool that needs the daemon. Nil skips the mcp check.
 	mcpStart func() (int, error)
+	// harnessScan reads the configuration of the agent tools, with no subprocess and no write. Nil skips the harness lines.
+	harnessScan func() harnesscan.Result
 }
 
 // defaultDoctorHost returns a doctorHost backed by the real host.
@@ -100,6 +103,9 @@ func defaultDoctorHost() doctorHost {
 		egressProbe:    probeEgress,
 		daemonInspect:  inspectDefaultDaemon,
 		mcpStart:       checkMCPStart,
+		harnessScan: func() harnesscan.Result {
+			return harnesscan.Scan(setupProduct(), harnesscan.DefaultEnv())
+		},
 	}
 }
 
@@ -177,6 +183,7 @@ func runDoctorWith(args []string, host doctorHost, stdout, stderr io.Writer) int
 	}
 	shared := bindGlobalFlags(fs)
 	skipMCP := fs.Bool("skip-mcp", false, "do not start \"webtile-scrape mcp\" to check that it serves tools (that check can start or replace the daemon)")
+	asJSON := fs.Bool("json", false, "print the checks and the harness scan as JSON")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -199,11 +206,26 @@ func runDoctorWith(args []string, host doctorHost, stdout, stderr io.Writer) int
 		host.mcpStart = nil
 	}
 	results := doctorChecks(cfg, host)
+	var scan *harnesscan.Result
+	if host.harnessScan != nil {
+		res := host.harnessScan()
+		scan = &res
+		results = append(results, harnessChecks(res)...)
+	}
 	failed := false
 	for _, r := range results {
-		_, _ = fmt.Fprintf(stdout, "%s %s: %s\n", r.status, r.label, r.detail)
 		if r.status == statusFail {
 			failed = true
+		}
+	}
+	if *asJSON {
+		if err := writeDoctorJSON(stdout, results, scan); err != nil {
+			_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)
+			return exitFailure
+		}
+	} else {
+		for _, r := range results {
+			_, _ = fmt.Fprintf(stdout, "%s %s: %s\n", r.status, r.label, r.detail)
 		}
 	}
 	if failed {

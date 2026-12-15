@@ -61,8 +61,8 @@ type skillFile struct {
 }
 
 // planSkills returns the plans for the agent skill files in scope, for the agents among tools. It returns nil when scope
-// is off. command is the command that setup registers, which a skill in the user's folders names when it is not the bare
-// name; a skill in the caller's folder is shared, so it always uses the bare name.
+// is off. A skill in the user's folders names the command that run.skillCommand holds when that is not the bare name; a
+// skill in the caller's folder is shared, so it always uses the bare name.
 func (r setupRun) planSkills(tools []setupTool, scope string) []setupPlan {
 	if scope == skillScopeOff {
 		return nil
@@ -71,20 +71,58 @@ func (r setupRun) planSkills(tools []setupTool, scope string) []setupPlan {
 	if reason != "" {
 		return []setupPlan{{label: "Agent skill", state: setupSkipped, detail: reason}}
 	}
-	command := r.command
+	command := r.skillCommand
 	if scope == skillScopeProject {
 		command = setupBareCommand
 	}
 	want := agentskill.Render(command)
-	plans := make([]setupPlan, 0, len(targets))
+	plans := make([]setupPlan, 0, len(targets)+1)
 	for _, t := range targets {
 		plans = append(plans, r.planSkill(t, want))
+	}
+	if legacy, ok := r.planLegacyCodexSkill(tools, scope, targets); ok {
+		plans = append(plans, legacy)
 	}
 	return plans
 }
 
-// skillTargets returns the skill files for scope, honoring CLAUDE_CONFIG_DIR and PI_CODING_AGENT_DIR
-// in user scope so skills land in the same profile directory as each harness's MCP config.
+// planLegacyCodexSkill plans the removal of the skill that an earlier setup wrote for Codex into the shared .agents folder.
+// Codex now reads its own skills folder, and it reads the shared one too, so a copy left behind would be listed twice. The
+// copy is removed only when setup wrote it and no other selected tool needs that file.
+func (r setupRun) planLegacyCodexSkill(tools []setupTool, scope string, targets []skillTarget) (setupPlan, bool) {
+	if scope != skillScopeUser || r.env.home == "" {
+		return setupPlan{}, false
+	}
+	codexSelected := false
+	for _, tool := range tools {
+		if tool.name == "codex" && (r.undo || r.toolInstalled(tool)) {
+			codexSelected = true
+		}
+	}
+	if !codexSelected {
+		return setupPlan{}, false
+	}
+	legacy := filepath.Join(r.env.home, agentsSkillsDir, agentskill.Name, agentskill.FileName)
+	for _, t := range targets {
+		if t.path == legacy {
+			return setupPlan{}, false
+		}
+	}
+	file, err := readSkillFile(legacy)
+	if err != nil || file.state != skillManaged {
+		return setupPlan{}, false
+	}
+	return setupPlan{
+		label: "Agent skill for Codex CLI (previous location)",
+		state: setupChange,
+		verb:  "remove",
+		steps: []setupStep{skillRemoveStep(legacy)},
+	}, true
+}
+
+// skillTargets returns the skill files for scope. In the user scope each tool's skill lands in the folder that the tool
+// reads, next to its MCP configuration: $CLAUDE_CONFIG_DIR/skills, $PI_CODING_AGENT_DIR/skills, $CODEX_HOME/skills
+// (default ~/.codex/skills), and the shared ~/.agents/skills for the tools that read it.
 func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skillTarget, reason string) {
 	base, where := r.env.home, ""
 	if scope == skillScopeProject {
@@ -100,36 +138,35 @@ func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skill
 		selected  []string
 		installed []string
 	}
-	envDir := func(key string) string {
-		if scope != skillScopeUser || r.env.getenv == nil {
-			return ""
+	// In the user scope, Claude Code, Pi and Codex read the skill from their own configuration folder, which the harness
+	// scan resolved: a CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR or CODEX_HOME variable moves it, and a relative value is
+	// resolved against the caller's folder.
+	userDir := func(tool, fallback string) string {
+		if h := r.scan.Harness(tool); h != nil && h.ConfigDir != "" {
+			return filepath.Join(h.ConfigDir, "skills", agentskill.Name, agentskill.FileName)
 		}
-		v := strings.TrimSpace(r.env.getenv(key))
-		if v == "" || !filepath.IsAbs(v) {
-			return ""
-		}
-		return v
+		return fallback
 	}
 	claudePath := filepath.Join(base, claudeSkillsDir, agentskill.Name, agentskill.FileName)
-	if custom := envDir("CLAUDE_CONFIG_DIR"); custom != "" {
-		claudePath = filepath.Join(custom, "skills", agentskill.Name, agentskill.FileName)
-	}
 	agyPath := filepath.Join(base, agySkillsDir, agentskill.Name, agentskill.FileName)
-	if scope == skillScopeProject {
-		agyPath = filepath.Join(base, agentsSkillsDir, agentskill.Name, agentskill.FileName)
-	}
 	piPath := filepath.Join(base, piSkillsDir, agentskill.Name, agentskill.FileName)
-	if scope == skillScopeProject {
-		piPath = filepath.Join(base, ".pi", "skills", agentskill.Name, agentskill.FileName)
-	} else if custom := envDir("PI_CODING_AGENT_DIR"); custom != "" {
-		piPath = filepath.Join(custom, "skills", agentskill.Name, agentskill.FileName)
-	}
 	agentsPath := filepath.Join(base, agentsSkillsDir, agentskill.Name, agentskill.FileName)
+	codexPath := agentsPath
+	switch scope {
+	case skillScopeProject:
+		agyPath = agentsPath
+		piPath = filepath.Join(base, ".pi", "skills", agentskill.Name, agentskill.FileName)
+	default:
+		claudePath = userDir("claude", claudePath)
+		piPath = userDir("pi", piPath)
+		codexPath = userDir("codex", filepath.Join(base, ".codex", "skills", agentskill.Name, agentskill.FileName))
+	}
 
-	order := []string{"claude", "agy", "pi", "agents"}
+	order := []string{"claude", "agy", "codex", "pi", "agents"}
 	buckets := map[string]*readers{
 		"claude": {path: claudePath},
 		"agy":    {path: agyPath},
+		"codex":  {path: codexPath},
 		"pi":     {path: piPath},
 		"agents": {path: agentsPath},
 	}
@@ -142,6 +179,10 @@ func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skill
 		case "agy":
 			if scope == skillScopeUser {
 				key = "agy"
+			}
+		case "codex":
+			if scope == skillScopeUser {
+				key = "codex"
 			}
 		case "pi":
 			key = "pi"
@@ -173,9 +214,10 @@ func (r setupRun) skillTargets(tools []setupTool, scope string) (targets []skill
 	return targets, ""
 }
 
-// toolInstalled reports whether tool is on PATH, or, for Grok Build, whether the Cursor folder that it falls back to exists.
+// toolInstalled reports whether the harness scan found tool, or, for Grok Build, whether the Cursor folder that it falls
+// back to exists.
 func (r setupRun) toolInstalled(tool setupTool) bool {
-	if _, err := r.env.lookPath(tool.bin); err == nil {
+	if h := r.scan.Harness(tool.name); h != nil && h.Installed {
 		return true
 	}
 	if !tool.cursorFallback || r.env.home == "" {
