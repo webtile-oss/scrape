@@ -38,7 +38,7 @@ func TestSocketPathOverTheLimitIsRefusedBeforeAnyDaemonStarts(t *testing.T) {
 		{"daemon stop", func(stdout, stderr *bytes.Buffer) int {
 			return runDaemon([]string{"stop", "--socket", long}, stdout, stderr)
 		}},
-		{"serve", func(stdout, stderr *bytes.Buffer) int {
+		{"serve", func(_, stderr *bytes.Buffer) int {
 			return executeServe(t.Context(), []string{"--listen", "off", "--socket", long}, func(string) string { return "" }, stderr)
 		}},
 	}

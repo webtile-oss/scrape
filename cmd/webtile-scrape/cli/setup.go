@@ -277,7 +277,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	}
 	plans := make([]setupPlan, 0, len(tools))
 	for _, tool := range tools {
-		plans = append(plans, run.planTool(ctx, tool))
+		plans = append(plans, run.planTool(tool))
 	}
 	plans = append(plans, run.planSkills(tools, *skill)...)
 	writeSetupPlan(stdout, command, env.goos, plans)
@@ -625,7 +625,7 @@ func sameFile(a, b string) bool {
 // planTool returns what setup does for tool. The state of the tool comes from the harness scan: no tool command runs to ask
 // for it, so a plan, a dry run and an undo start no MCP server and leave no file behind. A dry run also runs nothing else;
 // it shows the command that a real run runs.
-func (r setupRun) planTool(ctx context.Context, tool setupTool) setupPlan {
+func (r setupRun) planTool(tool setupTool) setupPlan {
 	h := r.scan.Harness(tool.name)
 	if h == nil || !h.Installed {
 		if tool.cursorFallback {

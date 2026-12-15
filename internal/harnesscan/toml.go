@@ -572,11 +572,11 @@ func (p *tomlParser) parseEscape(b *strings.Builder) error {
 			return p.fail("a unicode escape is cut short")
 		}
 		code, err := strconv.ParseUint(p.src[p.pos:p.pos+n], 16, 32)
-		if err != nil || !utf8.ValidRune(rune(code)) {
+		if err != nil || !utf8.ValidRune(rune(code)) { //nolint:gosec // G115: ParseUint with 32 bits and ValidRune bound the value.
 			return p.fail("a unicode escape is not a valid code point")
 		}
 		p.pos += n
-		b.WriteRune(rune(code))
+		b.WriteRune(rune(code)) //nolint:gosec // G115: checked by ValidRune above.
 	default:
 		return p.fail("a string has an unknown escape")
 	}

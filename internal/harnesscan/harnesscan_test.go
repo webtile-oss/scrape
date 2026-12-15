@@ -93,14 +93,6 @@ func codesOf(h *Harness) []string {
 	return codes
 }
 
-func scopesOf(h *Harness) []string {
-	scopes := make([]string, 0, len(h.Servers))
-	for _, s := range h.Servers {
-		scopes = append(scopes, s.Scope)
-	}
-	return scopes
-}
-
 func competingNames(h *Harness) []string {
 	names := make([]string, 0, len(h.Competing))
 	for _, c := range h.Competing {
@@ -651,7 +643,7 @@ func TestScanGrokAndCursor(t *testing.T) {
 		},
 		{
 			name: "cursor is not installed without its folder or binary", harness: "cursor",
-			setup: func(b *box) {},
+			setup: func(*box) {},
 			check: func(t *testing.T, _ *box, h *Harness) {
 				if h.Installed {
 					t.Error("Installed = true on an empty machine")
@@ -862,13 +854,13 @@ func TestScanBinaries(t *testing.T) {
 	t.Run("one file under two links counts once", func(t *testing.T) {
 		t.Parallel()
 		b := newBox(t)
-		real := b.exe(filepath.Join(b.root, "cellar", "claude"))
+		cellarBin := b.exe(filepath.Join(b.root, "cellar", "claude"))
 		other := filepath.Join(b.root, "bin2")
 		if err := os.MkdirAll(other, 0o755); err != nil { //nolint:gosec // G301: test folders.
 			t.Fatal(err)
 		}
 		for _, dir := range []string{b.bin, other} {
-			if err := os.Symlink(real, filepath.Join(dir, "claude")); err != nil {
+			if err := os.Symlink(cellarBin, filepath.Join(dir, "claude")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1030,23 +1022,23 @@ func TestScanFilesThatCannotBeUsed(t *testing.T) {
 func TestScanResultCarriesNoSecrets(t *testing.T) {
 	t.Parallel()
 	const (
-		envSecret    = "ENV-SECRET-8f3a"
-		headerSecret = "HEADER-SECRET-77b1"
-		argSecret    = "ARG-SECRET-12cd"
-		urlSecret    = "URL-PASSWORD-9e0f"
-		queryToken   = "QUERY-TOKEN-5d6e"
-		accountMail  = "owner@example.test"
-		oauthSecret  = "OAUTH-SECRET-0a1b"
+		envMarker     = "ENV-SECRET-8f3a"
+		headerMarker  = "HEADER-SECRET-77b1"
+		argMarker     = "ARG-SECRET-12cd"
+		urlMarker     = "URL-PASSWORD-9e0f"
+		queryMarker   = "QUERY-TOKEN-5d6e"
+		accountMarker = "owner@example.test"
+		oauthMarker   = "OAUTH-SECRET-0a1b"
 	)
 	b := newBox(t)
 	exe := b.exe(filepath.Join(b.bin, "webtile-test"))
-	entry := fmt.Sprintf(`{"command":%q,"args":["mcp","--token",%q],"env":{"API_KEY":%q},"headers":{"Authorization":%q}}`, exe, argSecret, envSecret, headerSecret)
-	remote := fmt.Sprintf(`{"type":"http","url":"https://user:%s@example.test/mcp?token=%s","headers":{"Authorization":%q}}`, urlSecret, queryToken, headerSecret)
-	b.write(filepath.Join(b.home, ".claude.json"), fmt.Sprintf(`{"oauthAccount":{"emailAddress":%q,"accessToken":%q},"mcpServers":{"webtile-test":%s,"firecrawl":%s}}`, accountMail, oauthSecret, entry, remote))
-	b.write(filepath.Join(b.home, ".codex", "config.toml"), fmt.Sprintf("[mcp_servers.webtile-test]\ncommand = %q\nargs = [\"mcp\", %q]\nenv = { API_KEY = %q }\nhttp_headers = { Authorization = %q }\n[mcp_servers.brave-search]\nurl = \"https://u:%s@example.test/x?k=%s\"\n", exe, argSecret, envSecret, headerSecret, urlSecret, queryToken))
+	entry := fmt.Sprintf(`{"command":%q,"args":["mcp","--token",%q],"env":{"API_KEY":%q},"headers":{"Authorization":%q}}`, exe, argMarker, envMarker, headerMarker)
+	remote := fmt.Sprintf(`{"type":"http","url":"https://user:%s@example.test/mcp?token=%s","headers":{"Authorization":%q}}`, urlMarker, queryMarker, headerMarker)
+	b.write(filepath.Join(b.home, ".claude.json"), fmt.Sprintf(`{"oauthAccount":{"emailAddress":%q,"accessToken":%q},"mcpServers":{"webtile-test":%s,"firecrawl":%s}}`, accountMarker, oauthMarker, entry, remote))
+	b.write(filepath.Join(b.home, ".codex", "config.toml"), fmt.Sprintf("[mcp_servers.webtile-test]\ncommand = %q\nargs = [\"mcp\", %q]\nenv = { API_KEY = %q }\nhttp_headers = { Authorization = %q }\n[mcp_servers.brave-search]\nurl = \"https://u:%s@example.test/x?k=%s\"\n", exe, argMarker, envMarker, headerMarker, urlMarker, queryMarker))
 	b.write(filepath.Join(b.home, ".gemini", "config", "mcp_config.json"), fmt.Sprintf(`{"mcpServers":{"webtile-test":%s}}`, entry))
 	b.write(filepath.Join(b.home, ".pi", "agent", "mcp.json"), fmt.Sprintf(`{"mcpServers":{"webtile-test":%s}}`, entry))
-	b.write(filepath.Join(b.home, ".config", "opencode", "opencode.json"), fmt.Sprintf(`{"mcp":{"webtile-test":{"type":"local","command":[%q,%q],"environment":{"K":%q}}}}`, exe, argSecret, envSecret))
+	b.write(filepath.Join(b.home, ".config", "opencode", "opencode.json"), fmt.Sprintf(`{"mcp":{"webtile-test":{"type":"local","command":[%q,%q],"environment":{"K":%q}}}}`, exe, argMarker, envMarker))
 
 	res := b.scan()
 	raw, err := json.Marshal(res)
@@ -1054,7 +1046,7 @@ func TestScanResultCarriesNoSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, secret := range []string{envSecret, headerSecret, argSecret, urlSecret, queryToken, accountMail, oauthSecret} {
+	for _, secret := range []string{envMarker, headerMarker, argMarker, urlMarker, queryMarker, accountMarker, oauthMarker} {
 		if strings.Contains(text, secret) {
 			t.Errorf("the result contains %q", secret)
 		}

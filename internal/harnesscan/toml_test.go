@@ -165,7 +165,7 @@ func FuzzParseTOML(f *testing.F) {
 	for _, seed := range []string{"a = 1", "[a.b]\nc = [1, {d = 2}]", "a = \"\"\"x\"\"\"", "[[s]]\nn = 1", "a.b = 'x'"} {
 		f.Add([]byte(seed))
 	}
-	f.Fuzz(func(t *testing.T, data []byte) {
+	f.Fuzz(func(_ *testing.T, data []byte) {
 		// The parser must return, with a value or an error, and never panic.
 		_, _ = parseTOML(data)
 	})
