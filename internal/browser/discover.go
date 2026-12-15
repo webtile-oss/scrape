@@ -31,8 +31,13 @@ var headlessShellNames = []string{headlessShellName, "chromium-headless-shell"}
 type Env struct {
 	// GOOS selects the platform-specific candidate paths and the executable-bit rule.
 	GOOS string
-	// HomeDir is the user's home directory that holds the webtile-scrape browser cache. Empty skips the cache.
+	// HomeDir is the user's home directory. It holds the Playwright browser caches and, when CacheDir is empty, the
+	// webtile-scrape browser cache under .cache. Empty skips both.
 	HomeDir string
+	// CacheDir is the user's cache directory, as os.UserCacheDir reports it: $XDG_CACHE_HOME or ~/.cache on Linux and
+	// ~/Library/Caches on macOS. The webtile-scrape browser cache is <CacheDir>/webtile/scrape/browser. Empty falls back
+	// to <HomeDir>/.cache.
+	CacheDir string
 	// LookPath resolves a command name on PATH.
 	LookPath func(string) (string, error)
 	// Stat reports the file information of a path.
@@ -49,9 +54,14 @@ func DefaultEnv() Env {
 	if err != nil {
 		home = ""
 	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		cacheDir = ""
+	}
 	return Env{
 		GOOS:     runtime.GOOS,
 		HomeDir:  home,
+		CacheDir: cacheDir,
 		LookPath: exec.LookPath,
 		Stat:     os.Stat,
 		ReadDir:  os.ReadDir,
@@ -181,21 +191,37 @@ func checkExplicit(path string, env Env) error {
 	return nil
 }
 
-// cachedHeadlessShell returns the first executable headless shell in the webtile-scrape cache directory, in headlessShellNames order.
+// cachedHeadlessShell returns the first executable headless shell in the webtile-scrape cache directory, in
+// headlessShellNames order. The cache is <CacheDir>/webtile/scrape/browser, which is ~/Library/Caches on macOS. The older
+// <HomeDir>/.cache location is still read, so a shell that was put there keeps working.
 func cachedHeadlessShell(env Env) (string, bool) {
-	if env.HomeDir == "" {
-		return "", false
-	}
-	for _, name := range headlessShellNames {
-		if env.GOOS == "windows" {
-			name += ".exe"
-		}
-		path := brand.DirPath(filepath.Join(env.HomeDir, ".cache"), "browser", name)
-		if isExecutable(path, env) {
-			return path, true
+	for _, root := range cacheRoots(env) {
+		for _, name := range headlessShellNames {
+			if env.GOOS == "windows" {
+				name += ".exe"
+			}
+			path := brand.DirPath(root, "browser", name)
+			if isExecutable(path, env) {
+				return path, true
+			}
 		}
 	}
 	return "", false
+}
+
+// cacheRoots returns the directories that may hold the webtile-scrape browser cache, in lookup order: the user cache
+// directory, then <HomeDir>/.cache when that is another directory. It returns nil when neither is known.
+func cacheRoots(env Env) []string {
+	var roots []string
+	if env.CacheDir != "" {
+		roots = append(roots, env.CacheDir)
+	}
+	if env.HomeDir != "" {
+		if legacy := filepath.Join(env.HomeDir, ".cache"); legacy != env.CacheDir {
+			roots = append(roots, legacy)
+		}
+	}
+	return roots
 }
 
 // playwrightHeadlessShell searches Playwright's browser cache for a cached chromium_headless_shell binary,

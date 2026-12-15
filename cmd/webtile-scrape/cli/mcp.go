@@ -453,8 +453,8 @@ func verifyDaemonEgress(ctx context.Context, c *client.Client, wantEgress string
 	}
 	if ready.EgressMode != config.EgressWireGuard {
 		return fmt.Errorf(
-			"the running daemon uses egress %q but this command requires %q; stop it (systemctl --user stop webtile-scrape, or kill the serve process) or start it with --egress wireguard",
-			ready.EgressMode, config.EgressWireGuard,
+			"the running daemon uses egress %q but this command requires %q; stop it (%s) or start it with --egress wireguard",
+			ready.EgressMode, config.EgressWireGuard, daemon.StopHint(runtime.GOOS),
 		)
 	}
 	return nil

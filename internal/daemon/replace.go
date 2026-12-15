@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -114,8 +115,8 @@ func (d Decision) Warning() string {
 	case ActionReplace:
 		return fmt.Sprintf("the running daemon (version %q) is older than this binary (version %q); the next start replaces it", d.DaemonVersion, d.BinaryVersion)
 	case ActionKeepExplicit:
-		return fmt.Sprintf("the running daemon (version %q) is older than this binary (version %q) and was started explicitly, so it is left running; restart it (systemctl --user restart %s, or restart the serve process), or run %q",
-			d.DaemonVersion, d.BinaryVersion, brand.BinaryName, brand.BinaryName+" daemon stop")
+		return fmt.Sprintf("the running daemon (version %q) is older than this binary (version %q) and was started explicitly, so it is left running; restart it (%s), or run %q",
+			d.DaemonVersion, d.BinaryVersion, restartHint(runtime.GOOS), brand.BinaryName+" daemon stop")
 	case ActionKeepNewer:
 		return fmt.Sprintf("the running daemon (version %q) is newer than this binary (version %q); update this binary", d.DaemonVersion, d.BinaryVersion)
 	default:

@@ -614,3 +614,45 @@ func TestIsHeadlessShell(t *testing.T) {
 		}
 	}
 }
+
+// TestFindBinaryUsesUserCacheDir checks that the webtile-scrape browser cache is read from the user cache directory, which
+// is ~/Library/Caches on macOS, and that the older <home>/.cache location still works.
+func TestFindBinaryUsesUserCacheDir(t *testing.T) {
+	macCache := filepath.Join(testHome, "Library", "Caches")
+	macShell := filepath.Join(macCache, "webtile", "scrape", "browser", "chrome-headless-shell")
+	legacyShell := filepath.Join(testHome, ".cache", "webtile", "scrape", "browser", "chrome-headless-shell")
+	xdgCache := filepath.Join(testHome, "xdg-cache")
+	xdgShell := filepath.Join(xdgCache, "webtile", "scrape", "browser", "chromium-headless-shell")
+
+	tests := []struct {
+		name     string
+		goos     string
+		cacheDir string
+		files    map[string]fs.FileMode
+		want     string
+		wantErr  string
+	}{
+		{name: "macOS finds the shell in Library/Caches", goos: "darwin", cacheDir: macCache, files: map[string]fs.FileMode{macShell: fakeExecMode}, want: macShell},
+		{name: "macOS still finds a shell in the older .cache folder", goos: "darwin", cacheDir: macCache, files: map[string]fs.FileMode{legacyShell: fakeExecMode}, want: legacyShell},
+		{name: "the user cache directory beats the older .cache folder", goos: "darwin", cacheDir: macCache, files: map[string]fs.FileMode{macShell: fakeExecMode, legacyShell: fakeExecMode}, want: macShell},
+		{name: "XDG_CACHE_HOME style cache directory is read", goos: "linux", cacheDir: xdgCache, files: map[string]fs.FileMode{xdgShell: fakeExecMode}, want: xdgShell},
+		{name: "a cache directory equal to <home>/.cache is read once", goos: "linux", cacheDir: filepath.Join(testHome, ".cache"), files: map[string]fs.FileMode{legacyShell: fakeExecMode}, want: legacyShell},
+		{name: "a non-executable cached shell is skipped", goos: "darwin", cacheDir: macCache, files: map[string]fs.FileMode{macShell: fakePlainMode}, wantErr: notFoundMessage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := fakeHost{files: tt.files}.env(tt.goos, testHome)
+			env.CacheDir = tt.cacheDir
+			got, err := FindBinary("", env)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("FindBinary() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("FindBinary() = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}

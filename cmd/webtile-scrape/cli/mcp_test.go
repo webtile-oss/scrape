@@ -1178,7 +1178,7 @@ func TestMCPStandaloneBadWGConfigExits2WithoutSecrets(t *testing.T) {
 }
 
 func TestMCPEgressFailClosedAgainstExistingDaemon(t *testing.T) {
-	const wantMismatch = `the running daemon uses egress "direct" but this command requires "wireguard"; stop it (systemctl --user stop webtile-scrape, or kill the serve process) or start it with --egress wireguard`
+	wantMismatch := `the running daemon uses egress "direct" but this command requires "wireguard"; stop it (` + daemon.StopHint(runtime.GOOS) + `) or start it with --egress wireguard`
 
 	t.Run("mismatch with --egress wireguard fails closed", func(t *testing.T) {
 		isolateMCPRuntime(t)
