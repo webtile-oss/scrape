@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -421,11 +423,12 @@ func TestRunListenOffServesSocketOnly(t *testing.T) {
 }
 
 // TestRunListenOffNeedsSocketPath checks that Listen "off" without any Unix socket path is a ConfigError, because there
-// is nothing to listen on. The environment is cleared so that DefaultSocketPath finds no path.
+// is nothing to listen on. The default socket path is replaced by an empty one, which is what a host without any room for a
+// socket path gives.
 func TestRunListenOffNeedsSocketPath(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv("XDG_CACHE_HOME", "")
-	t.Setenv("HOME", "")
+	previous := socketPathDefault
+	socketPathDefault = func() string { return "" }
+	t.Cleanup(func() { socketPathDefault = previous })
 
 	opts := testOptions(t)
 	opts.Listen = "off"
@@ -824,7 +827,8 @@ func TestRunSpillOnInterval(t *testing.T) {
 }
 
 func TestDefaultSocketPath(t *testing.T) {
-	runtimeDir := t.TempDir()
+	// The directories are short, because a default socket path that does not fit the system limit moves elsewhere.
+	runtimeDir := shortSocketDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	if runtime.GOOS == "windows" {
 		if got := DefaultSocketPath(); got != "" {
@@ -837,12 +841,17 @@ func TestDefaultSocketPath(t *testing.T) {
 	}
 
 	t.Setenv("XDG_RUNTIME_DIR", "")
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", shortSocketDir(t))
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatalf("UserCacheDir(): %v", err)
 	}
-	if got, want := DefaultSocketPath(), filepath.Join(cache, "webtile", "scrape", "run", "daemon.sock"); got != want {
-		t.Fatalf("DefaultSocketPath() without XDG_RUNTIME_DIR = %q, want %q", got, want)
+	// Linux prefers a private /run/user/<uid> to the cache directory, when the host has one.
+	want := []string{filepath.Join(cache, "webtile", "scrape", "run", "daemon.sock")}
+	if runtime.GOOS == "linux" {
+		want = append(want, filepath.Join("/run/user", strconv.Itoa(os.Getuid()), "webtile", "scrape", "daemon.sock"))
+	}
+	if got := DefaultSocketPath(); !slices.Contains(want, got) {
+		t.Fatalf("DefaultSocketPath() without XDG_RUNTIME_DIR = %q, want one of %q", got, want)
 	}
 }

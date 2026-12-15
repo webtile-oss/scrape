@@ -59,6 +59,10 @@ func runDaemon(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	s := m.resolve(fs, os.Getenv)
+	if err := s.validateSocket(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)
+		return exitUsage
+	}
 	opts := daemon.EnsureOptions{SocketPath: s.socketPath(), ListenAddr: s.listen, AuthToken: s.authToken}
 	ctx := context.Background()
 

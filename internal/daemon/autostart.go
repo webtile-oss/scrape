@@ -93,6 +93,9 @@ type Endpoint struct {
 // daemon instead of spawning one. The lock is released before EnsureRunning returns.
 func EnsureRunning(ctx context.Context, opts EnsureOptions) (Endpoint, error) {
 	opts = opts.withDefaults()
+	if err := CheckSocketPath(opts.SocketPath); err != nil {
+		return Endpoint{}, fmt.Errorf("daemon: %w", err)
+	}
 	loopback, err := IsLoopback(opts.ListenAddr)
 	if err != nil {
 		return Endpoint{}, err

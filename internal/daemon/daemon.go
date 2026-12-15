@@ -147,6 +147,9 @@ func Run(ctx context.Context, opts Options, tcp http.Handler, unix http.Handler)
 		logger.Warn("no unix socket path could be determined; serving TCP only")
 	default:
 		unixPath = opts.SocketPath
+		if err := CheckSocketPath(unixPath); err != nil {
+			return &ConfigError{Message: "daemon: " + err.Error()}
+		}
 	}
 	if !listenTCP && unixPath == "" {
 		return &ConfigError{Message: "daemon: nothing to listen on: --listen is off and no unix socket path is available"}
@@ -272,7 +275,7 @@ func (o Options) withDefaults() Options {
 		o.Listen = defaultListen
 	}
 	if o.SocketPath == "" {
-		o.SocketPath = DefaultSocketPath()
+		o.SocketPath = socketPathDefault()
 	}
 	o.IdleExit = orDefault(o.IdleExit, defaultIdleExit)
 	o.DrainTimeout = orDefault(o.DrainTimeout, defaultDrainTimeout)

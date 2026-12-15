@@ -141,12 +141,24 @@ func (s mcpSettings) validate() error {
 	if s.standalone {
 		return nil
 	}
+	if err := s.validateSocket(); err != nil {
+		return err
+	}
 	loopback, err := daemon.IsLoopback(s.listen)
 	if err != nil {
 		return fmt.Errorf("--listen: %w", err)
 	}
 	if !loopback && s.authToken == "" {
 		return fmt.Errorf("a non-loopback --listen address needs --auth-token or %s", mcpEnvAuthToken)
+	}
+	return nil
+}
+
+// validateSocket returns an error when the Unix socket path is longer than this system allows, so that the command fails
+// with the limit named before it starts a daemon that could not bind. It checks nothing when the daemon is reached over TCP.
+func (s mcpSettings) validateSocket() error {
+	if err := daemon.CheckSocketPath(s.socketPath()); err != nil {
+		return fmt.Errorf("--socket: %w", err)
 	}
 	return nil
 }
