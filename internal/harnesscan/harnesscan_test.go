@@ -1151,3 +1151,49 @@ func TestScanReadsForwardedEnvNamesOnly(t *testing.T) {
 		t.Fatalf("the harness JSON carries an environment entry: %s", raw)
 	}
 }
+
+// TestProjectFilesThatAreUserFilesAreNotASecondScope covers a scan from the home folder, where a tool's project file is its
+// user file: the entry is in the user scope only, and the file is read once.
+func TestProjectFilesThatAreUserFilesAreNotASecondScope(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.cwd = b.home
+	exe := b.exe(filepath.Join(b.bin, "webtile-test"))
+	b.write(filepath.Join(b.home, ".codex", "config.toml"), "[mcp_servers.webtile-test]\ncommand = \""+exe+"\"\n")
+	b.write(filepath.Join(b.home, ".grok", "config.toml"), "[mcp_servers.webtile-test]\ncommand = \""+exe+"\"\n")
+	b.write(filepath.Join(b.home, ".cursor", "mcp.json"), mcpJSON(exe, ""))
+	b.write(filepath.Join(b.home, ".claude.json"), mcpJSON(exe, ""))
+	res := b.scan()
+	for _, name := range []string{"codex", "grok", "cursor", "claude"} {
+		h := harnessOf(t, res, name)
+		if len(h.Servers) != 1 || h.Servers[0].Scope != ScopeUser || len(h.OtherScopes()) != 0 {
+			t.Errorf("%s servers = %+v, want one user-scope entry and no other scope", name, h.Servers)
+		}
+	}
+	// A real project file in the same tree is still read.
+	b2 := newBox(t)
+	b2.write(filepath.Join(b2.cwd, ".codex", "config.toml"), "[mcp_servers.webtile-test]\ncommand = \"/x\"\n")
+	if h := harnessOf(t, b2.scan(), "codex"); !slices.Equal(scopesOfServers(h), []string{ScopeProject}) {
+		t.Errorf("codex servers = %+v, want the project entry", h.Servers)
+	}
+	// A project file that is a link to the user file is the same file too.
+	b3 := newBox(t)
+	b3.write(filepath.Join(b3.home, ".codex", "config.toml"), "[mcp_servers.webtile-test]\ncommand = \"/x\"\n")
+	if err := os.MkdirAll(filepath.Join(b3.cwd, ".codex"), 0o755); err != nil { //nolint:gosec // G301: test folders.
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(b3.home, ".codex", "config.toml"), filepath.Join(b3.cwd, ".codex", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if h := harnessOf(t, b3.scan(), "codex"); !slices.Equal(scopesOfServers(h), []string{ScopeUser}) {
+		t.Errorf("codex servers = %+v, want only the user entry for a linked project file", h.Servers)
+	}
+}
+
+func scopesOfServers(h *Harness) []string {
+	scopes := make([]string, 0, len(h.Servers))
+	for _, s := range h.Servers {
+		scopes = append(scopes, s.Scope)
+	}
+	return scopes
+}

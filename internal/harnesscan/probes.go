@@ -218,6 +218,17 @@ func (s *scanner) scanAgy(h *Harness) {
 	s.addSkill(h, s.skillPath(s.home(".agents", "skills")))
 }
 
+// isUserFile reports whether path is one of the files that hold h's user-scope entry, by name or because it is the same
+// file. Run from the home folder, the "project" file of a tool is its user file, and must not be read as a second scope.
+func (s *scanner) isUserFile(h *Harness, path string) bool {
+	for _, user := range h.UserFiles {
+		if user == path || sameFile(user, path) {
+			return true
+		}
+	}
+	return false
+}
+
 // sameFile reports whether a and b are the same file once symbolic links are followed.
 func sameFile(a, b string) bool {
 	infoA, errA := os.Stat(a)
@@ -241,8 +252,7 @@ func (s *scanner) scanCodex(h *Harness) {
 		s.record(h, ScopeUser, config, tomlEntries(doc))
 		s.addTOMLPlugins(h, config, doc)
 	}
-	if s.env.Cwd != "" {
-		project := filepath.Join(s.env.Cwd, ".codex", "config.toml")
+	if project := filepath.Join(s.env.Cwd, ".codex", "config.toml"); s.env.Cwd != "" && !s.isUserFile(h, project) {
 		if doc := s.readTOML(h, project); doc != nil {
 			s.record(h, ScopeProject, project, tomlEntries(doc))
 		}
@@ -294,8 +304,7 @@ func (s *scanner) scanGrok(h *Harness) {
 		s.record(h, ScopeUser, config, tomlEntries(doc))
 		s.addTOMLPlugins(h, config, doc)
 	}
-	if s.env.Cwd != "" {
-		project := filepath.Join(s.env.Cwd, ".grok", "config.toml")
+	if project := filepath.Join(s.env.Cwd, ".grok", "config.toml"); s.env.Cwd != "" && !s.isUserFile(h, project) {
 		if doc := s.readTOML(h, project); doc != nil {
 			s.record(h, ScopeProject, project, tomlEntries(doc))
 		}
@@ -322,8 +331,7 @@ func (s *scanner) scanCursor(h *Harness) {
 	if s.readJSON(h, mcp, &doc, false) {
 		s.record(h, ScopeUser, mcp, jsonEntries(doc.MCPServers))
 	}
-	if s.env.Cwd != "" {
-		project := filepath.Join(s.env.Cwd, ".cursor", "mcp.json")
+	if project := filepath.Join(s.env.Cwd, ".cursor", "mcp.json"); s.env.Cwd != "" && !s.isUserFile(h, project) {
 		var p struct {
 			MCPServers map[string]json.RawMessage `json:"mcpServers"`
 		}
@@ -349,8 +357,7 @@ func (s *scanner) scanPi(h *Harness) {
 	if s.readJSON(h, mcp, &doc, false) {
 		s.record(h, ScopeUser, mcp, jsonEntries(doc.MCPServers))
 	}
-	if s.env.Cwd != "" {
-		project := filepath.Join(s.env.Cwd, ".pi", "mcp.json")
+	if project := filepath.Join(s.env.Cwd, ".pi", "mcp.json"); s.env.Cwd != "" && !s.isUserFile(h, project) {
 		var p struct {
 			MCPServers map[string]json.RawMessage `json:"mcpServers"`
 		}
@@ -457,7 +464,9 @@ func (s *scanner) scanOpencode(h *Harness) {
 	}
 	if s.env.Cwd != "" {
 		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			s.readOpencodeFile(h, filepath.Join(s.env.Cwd, name), ScopeProject)
+			if project := filepath.Join(s.env.Cwd, name); !s.isUserFile(h, project) {
+				s.readOpencodeFile(h, project, ScopeProject)
+			}
 		}
 	}
 	s.addSkill(h, s.skillPath(s.home(".agents", "skills")))
