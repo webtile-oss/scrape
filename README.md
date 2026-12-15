@@ -59,7 +59,7 @@ The Scrape-only installers put the binary in `~/.local/bin`, or `%LOCALAPPDATA%\
 webtile-scrape setup
 ```
 
-Setup registers the `webtile-scrape` MCP server at user scope in Claude Code, Codex CLI, Grok Build, Pi and opencode, and installs the `webtile-scrape` agent skill (`SKILL.md`) so agents know how to call it. When `grok` is not installed, it writes Cursor's `~/.cursor/mcp.json` instead. Run it again at any time. `--harness claude,codex` limits it to some agents, `--skill project` writes the skill into the current folder (`--skill off` skips it), `--dry-run` prints the plan only, `--yes` skips the question and `--undo` removes what it added.
+Setup registers the `webtile-scrape` MCP server at user scope in Claude Code, Codex CLI, Grok Build, Pi and opencode (on macOS it registers the absolute path of the binary, because an app started from the desktop has no shell `PATH`), and installs the `webtile-scrape` agent skill (`SKILL.md`) so agents know how to call it; Codex gets it under `$CODEX_HOME/skills`. It reads each tool's configuration files to see what is registered, so `webtile-scrape setup --undo` and `webtile-scrape doctor` start no agent tool. When `grok` is not installed, it writes Cursor's `~/.cursor/mcp.json` instead. Run it again at any time. `--harness claude,codex` limits it to some agents, `--skill project` writes the skill into the current folder (`--skill off` skips it), `--dry-run` prints the plan only, `--yes` skips the question and `--undo` removes what it added.
 
 <details>
 <summary>Register by hand</summary>
@@ -84,7 +84,7 @@ Any other MCP client takes the same command in its JSON configuration:
 
 </details>
 
-Release checks are off unless you turn them on. Setup asks once whether `webtile-scrape mcp` may check GitHub Releases once a day. With the check on, your agent tells you about a new release once per session and asks before it updates. Turn it off with `webtile-scrape setup --update-check=off` or `WEBTILE_SCRAPE_UPDATE_CHECK=off`.
+Release checks are off unless you turn them on, and `setup --yes` never turns them on. Setup asks once whether `webtile-scrape mcp` may check GitHub Releases once a day. With the check on, your agent tells you about a new release once per session and asks before it updates. Turn it off with `webtile-scrape setup --update-check=off` or `WEBTILE_SCRAPE_UPDATE_CHECK=off`.
 
 ## What your agent gets
 
@@ -103,7 +103,7 @@ webtile-scrape scrape https://example.com                # one page to Markdown
 webtile-scrape scrape --batch urls.txt --format markdown # up to 100 URLs from a file
 webtile-scrape map https://example.com                   # a site's URLs, no browser
 webtile-scrape serve                                     # daemon on 127.0.0.1:4242
-webtile-scrape doctor                                    # browser, memory budget, egress, health
+webtile-scrape doctor                                    # browser, memory budget, egress, health, agent tool configuration (--json for the full scan)
 webtile-scrape daemon status                             # the shared daemon; daemon stop stops it
 ```
 
