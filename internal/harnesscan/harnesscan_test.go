@@ -3,6 +3,7 @@ package harnesscan
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -45,7 +46,13 @@ func newBox(t *testing.T) *box {
 
 func (b *box) env() Env {
 	vars := b.vars
-	return Env{Home: b.home, Cwd: b.cwd, GOOS: b.goos, Getenv: func(k string) string { return vars[k] }}
+	return Env{
+		Home:                   b.home,
+		Cwd:                    b.cwd,
+		GOOS:                   b.goos,
+		Getenv:                 func(k string) string { return vars[k] },
+		disableSystemFallbacks: true,
+	}
 }
 
 func (b *box) scan() Result { return Scan(testProduct, b.env()) }
@@ -169,9 +176,7 @@ func runScanCases(t *testing.T, tests []scanCase) {
 			if tt.goos != "" {
 				b.goos = tt.goos
 			}
-			for k, v := range tt.vars {
-				b.vars[k] = v
-			}
+			maps.Copy(b.vars, tt.vars)
 			tt.setup(b)
 			h := harnessOf(t, b.scan(), tt.harness)
 			if got := codesOf(h); !slices.Equal(got, nonNil(tt.wantCodes)) {
@@ -231,6 +236,7 @@ func TestScanClaude(t *testing.T) {
 			wantCodes:   []string{CodeCommandMissing},
 			wantServers: []serverWant{{ScopeUser, CommandMissing, false}},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if h.Findings[0].Severity != SeverityError || !strings.Contains(h.Findings[0].Message, "ENOENT") {
 					t.Errorf("finding = %+v, want an error that names ENOENT", h.Findings[0])
 				}
@@ -363,6 +369,7 @@ func TestScanClaude(t *testing.T) {
 			wantCodes:   []string{CodeRelativeConfigDir},
 			wantServers: []serverWant{{ScopeUser, CommandOK, false}},
 			check: func(t *testing.T, b *box, h *Harness) {
+				t.Helper()
 				if h.ConfigDir != filepath.Join(b.cwd, "cfg") {
 					t.Errorf("ConfigDir = %q, want %q", h.ConfigDir, filepath.Join(b.cwd, "cfg"))
 				}
@@ -383,6 +390,7 @@ func TestScanClaude(t *testing.T) {
 			},
 			wantCodes: []string{CodeConfigInvalid},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if strings.Contains(h.Findings[0].Message, "SECRET-TOKEN-VALUE") {
 					t.Errorf("message %q quotes the file", h.Findings[0].Message)
 				}
@@ -394,6 +402,7 @@ func TestScanClaude(t *testing.T) {
 				b.write(filepath.Join(b.home, ".claude", "skills", "webtile-test", "SKILL.md"), "x")
 			},
 			check: func(t *testing.T, b *box, h *Harness) {
+				t.Helper()
 				want := []Skill{{Path: filepath.Join(b.home, ".claude", "skills", "webtile-test", "SKILL.md"), Present: true}}
 				if !reflect.DeepEqual(h.Skills, want) {
 					t.Errorf("Skills = %+v, want %+v", h.Skills, want)
@@ -404,6 +413,7 @@ func TestScanClaude(t *testing.T) {
 			name: "a missing skill is noted as absent", harness: "claude",
 			setup: func(b *box) { b.write(filepath.Join(b.home, ".claude.json"), "{}") },
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if len(h.Skills) != 1 || h.Skills[0].Present {
 					t.Errorf("Skills = %+v, want one absent skill", h.Skills)
 				}
@@ -479,6 +489,7 @@ func TestScanAgy(t *testing.T) {
 				b.write(filepath.Join(b.home, ".agents", "skills", "webtile-test", "SKILL.md"), "x")
 			},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if len(h.Skills) != 2 || h.Skills[0].Present || !h.Skills[1].Present {
 					t.Errorf("Skills = %+v, want the Antigravity folder absent and the shared folder present", h.Skills)
 				}
@@ -549,6 +560,7 @@ func TestScanCodex(t *testing.T) {
 			wantCodes:   []string{CodeRelativeConfigDir, CodeCommandMissing},
 			wantServers: []serverWant{{ScopeUser, CommandMissing, false}},
 			check: func(t *testing.T, b *box, h *Harness) {
+				t.Helper()
 				if h.ConfigDir != filepath.Join(b.cwd, "codexh") {
 					t.Errorf("ConfigDir = %q", h.ConfigDir)
 				}
@@ -568,6 +580,7 @@ func TestScanCodex(t *testing.T) {
 				b.write(filepath.Join(b.home, ".codex", "skills", "webtile-test", "SKILL.md"), "x")
 			},
 			check: func(t *testing.T, b *box, h *Harness) {
+				t.Helper()
 				if len(h.Skills) != 2 || !h.Skills[0].Present || h.Skills[0].Path != filepath.Join(b.home, ".codex", "skills", "webtile-test", "SKILL.md") {
 					t.Errorf("Skills = %+v, want the default Codex skill folder first and present", h.Skills)
 				}
@@ -588,6 +601,7 @@ func TestScanCodex(t *testing.T) {
 			},
 			wantCodes: []string{CodeConfigInvalid},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if m := h.Findings[0].Message; strings.Contains(m, "SECRET-TOKEN-VALUE") || !strings.Contains(m, "line 2") {
 					t.Errorf("message = %q, want the line and no content", m)
 				}
@@ -614,6 +628,7 @@ func TestScanGrokAndCursor(t *testing.T) {
 			},
 			wantServers: []serverWant{{ScopeProject, "", false}},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if h.Servers[0].Transport != "http" || h.Servers[0].Remote != "https://example.test" {
 					t.Errorf("server = %+v, want an http entry for https://example.test", h.Servers[0])
 				}
@@ -627,6 +642,7 @@ func TestScanGrokAndCursor(t *testing.T) {
 				}
 			},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if !h.Installed {
 					t.Error("Installed = false, want true for an existing ~/.cursor")
 				}
@@ -645,6 +661,7 @@ func TestScanGrokAndCursor(t *testing.T) {
 			name: "cursor is not installed without its folder or binary", harness: "cursor",
 			setup: func(*box) {},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if h.Installed {
 					t.Error("Installed = true on an empty machine")
 				}
@@ -664,6 +681,7 @@ func TestScanPi(t *testing.T) {
 			},
 			wantServers: []serverWant{{ScopeUser, CommandOK, false}},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if h.Servers[0].Exposure != "direct" {
 					t.Errorf("Exposure = %q, want direct", h.Servers[0].Exposure)
 				}
@@ -787,6 +805,7 @@ func TestScanOpencode(t *testing.T) {
 			},
 			wantServers: []serverWant{{ScopeUser, "", false}},
 			check: func(t *testing.T, _ *box, h *Harness) {
+				t.Helper()
 				if got := h.Servers[0].Remote; got != "https://example.test:8443" {
 					t.Errorf("Remote = %q, want the scheme and host only", got)
 				}
@@ -1187,6 +1206,27 @@ func TestProjectFilesThatAreUserFilesAreNotASecondScope(t *testing.T) {
 	}
 	if h := harnessOf(t, b3.scan(), "codex"); !slices.Equal(scopesOfServers(h), []string{ScopeUser}) {
 		t.Errorf("codex servers = %+v, want only the user entry for a linked project file", h.Servers)
+	}
+}
+
+func TestFallbackDirsIncludeSystemDirsByDefaultAndSkipWhenIsolated(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(t.TempDir(), "home")
+	darwinDefault := (&scanner{env: Env{Home: home, GOOS: "darwin"}}).fallbackDirs()
+	if !slices.Contains(darwinDefault, "/opt/homebrew/bin") || !slices.Contains(darwinDefault, "/usr/local/bin") {
+		t.Fatalf("darwin default fallbackDirs = %v, want /opt/homebrew/bin and /usr/local/bin", darwinDefault)
+	}
+	darwinIsolated := (&scanner{env: Env{Home: home, GOOS: "darwin", disableSystemFallbacks: true}}).fallbackDirs()
+	if slices.Contains(darwinIsolated, "/opt/homebrew/bin") || slices.Contains(darwinIsolated, "/usr/local/bin") {
+		t.Fatalf("darwin isolated fallbackDirs = %v, must omit host system dirs", darwinIsolated)
+	}
+	linuxDefault := (&scanner{env: Env{Home: home, GOOS: "linux"}}).fallbackDirs()
+	if !slices.Contains(linuxDefault, "/usr/local/bin") {
+		t.Fatalf("linux default fallbackDirs = %v, want /usr/local/bin", linuxDefault)
+	}
+	linuxIsolated := (&scanner{env: Env{Home: home, GOOS: "linux", disableSystemFallbacks: true}}).fallbackDirs()
+	if slices.Contains(linuxIsolated, "/usr/local/bin") {
+		t.Fatalf("linux isolated fallbackDirs = %v, must omit /usr/local/bin", linuxIsolated)
 	}
 }
 

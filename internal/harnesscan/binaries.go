@@ -12,11 +12,17 @@ func (s *scanner) fallbackDirs() []string {
 	var dirs []string
 	switch s.env.GOOS {
 	case "darwin":
-		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", s.home(".local", "bin"), s.home(".gemini", "bin"))
+		if !s.env.disableSystemFallbacks {
+			dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+		}
+		dirs = append(dirs, s.home(".local", "bin"), s.home(".gemini", "bin"))
 	case "windows":
 		// Windows has no fixed folders that every installer uses; PATH is the whole story.
 	default:
-		dirs = append(dirs, s.home(".local", "bin"), "/usr/local/bin")
+		dirs = append(dirs, s.home(".local", "bin"))
+		if !s.env.disableSystemFallbacks {
+			dirs = append(dirs, "/usr/local/bin")
+		}
 	}
 	if s.env.GOOS != "windows" {
 		dirs = append(dirs, s.home(".bun", "bin"), s.home(".npm-global", "bin"), s.home(".opencode", "bin"), s.home(".pi", "agent", "bin"))

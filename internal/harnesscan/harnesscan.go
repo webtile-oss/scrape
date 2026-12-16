@@ -40,6 +40,9 @@ type Env struct {
 	GOOS string
 	// Getenv reads an environment variable. It supplies PATH and the configuration folder overrides.
 	Getenv func(string) string
+	// disableSystemFallbacks skips host-global binary directories (/opt/homebrew/bin, /usr/local/bin) in unit tests
+	// so synthetic homes do not pick up tools installed on the machine running go test.
+	disableSystemFallbacks bool
 }
 
 // DefaultEnv returns the Env of the running process.
