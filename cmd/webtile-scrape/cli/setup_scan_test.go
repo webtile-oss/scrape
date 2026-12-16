@@ -473,12 +473,123 @@ func TestEditCodexEnvVarsRefusesWhatItCannotEdit(t *testing.T) {
 
 func TestSetupNotesReportWhatTheScanFound(t *testing.T) {
 	f := newSetupFixture(t, "pi")
-	setupWriteState(t, f, "pi", "1")
+	setupWriteFile(t, filepath.Join(f.home, ".pi", "agent", "mcp.json"), `{"mcpServers":{"webtile-scrape":{"command":"`+f.exe+`","args":["mcp"],"exposure":"direct"}}}`)
 	setupWriteFile(t, filepath.Join(f.home, ".pi", "agent", "settings.json"), `{"packages":["npm:pi-mcp-adapter@3.2.0"]}`)
 	_, stdout, _ := f.run(f.env(), "--harness", "pi")
 	if !strings.Contains(stdout, "Pi (pi): already added, not touched\n    note: the pi-mcp-adapter package is installed") {
 		t.Fatalf("stdout does not carry the pi-mcp-adapter warning under the plan line:\n%s", stdout)
 	}
+}
+
+func TestSetupPiOptionB1a(t *testing.T) {
+	t.Run("adapter present defaults to direct without touching mcp-adapter.json and stays idempotent", func(t *testing.T) {
+		f := newSetupFixture(t, "pi")
+		setupWriteFile(t, filepath.Join(f.home, ".pi", "agent", "settings.json"), `{"packages":["npm:pi-mcp-adapter@7.0.1"]}`)
+
+		code, stdout, stderr := f.run(f.env(), "--yes", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		calls := f.calls()
+		if len(calls) != 1 || !strings.Contains(calls[0], "[--exposure] [direct]") {
+			t.Fatalf("calls = %q, want pi mcp add with --exposure direct", calls)
+		}
+		adapterPath := filepath.Join(f.home, ".pi", "agent", "mcp-adapter.json")
+		if _, err := os.Stat(adapterPath); !os.IsNotExist(err) {
+			t.Fatalf("setup must never create %s (err=%v)", adapterPath, err)
+		}
+		// Second run is a clean no-op and produces no false shadowing warning on 7.0.1.
+		code, stdout, stderr = f.run(f.env(), "--yes", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("rerun exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if len(f.calls()) != 1 {
+			t.Fatalf("rerun invoked pi unexpectedly: %q", f.calls())
+		}
+		if !strings.Contains(stdout, "Pi (pi): already added, not touched") {
+			t.Fatalf("rerun stdout:\n%s", stdout)
+		}
+		if strings.Contains(stdout, "pi-mcp-adapter") {
+			t.Fatalf("unexpected false adapter warning after exposure=direct on 7.0.1:\n%s", stdout)
+		}
+	})
+
+	t.Run("adapter absent omits exposure", func(t *testing.T) {
+		f := newSetupFixture(t, "pi")
+		code, stdout, stderr := f.run(f.env(), "--yes", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		calls := f.calls()
+		if len(calls) != 1 || strings.Contains(calls[0], "--exposure") {
+			t.Fatalf("calls = %q, want no --exposure when pi-mcp-adapter is absent", calls)
+		}
+	})
+
+	t.Run("explicit --pi-exposure overrides adapter default and is preserved on rerun", func(t *testing.T) {
+		f := newSetupFixture(t, "pi")
+		setupWriteFile(t, filepath.Join(f.home, ".pi", "agent", "settings.json"), `{"packages":["npm:pi-mcp-adapter@7.0.1"]}`)
+
+		code, stdout, stderr := f.run(f.env(), "--yes", "--harness", "pi", "--pi-exposure", "codemode", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if calls := f.calls(); len(calls) != 1 || !strings.Contains(calls[0], "[--exposure] [codemode]") {
+			t.Fatalf("calls = %q, want explicit --exposure codemode", calls)
+		}
+
+		// Subsequent plain rerun must respect the explicit codemode choice in mcp.json.
+		code, stdout, stderr = f.run(f.env(), "--yes", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("rerun exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if len(f.calls()) != 1 || !strings.Contains(stdout, "Pi (pi): already added, not touched") {
+			t.Fatalf("plain rerun overwrote explicit exposure: calls=%q stdout:\n%s", f.calls(), stdout)
+		}
+
+		// Explicit --pi-exposure deferred updates codemode -> deferred.
+		code, stdout, stderr = f.run(f.env(), "--yes", "--harness", "pi", "--pi-exposure", "deferred", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("update exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if calls := f.calls(); len(calls) != 2 || !strings.Contains(calls[1], "[--exposure] [deferred]") {
+			t.Fatalf("calls = %q, want second call with --exposure deferred", calls)
+		}
+		if !strings.Contains(stdout, "changing Pi exposure from codemode to deferred") || !strings.Contains(stdout, "Pi (pi): updated") {
+			t.Fatalf("stdout missing update detail:\n%s", stdout)
+		}
+	})
+
+	t.Run("existing omitted exposure upgrades to direct when adapter is present and undo preserves mcp-adapter.json", func(t *testing.T) {
+		f := newSetupFixture(t, "pi")
+		setupWriteState(t, f, "pi", "1")
+		setupWriteFile(t, filepath.Join(f.home, ".pi", "agent", "settings.json"), `{"packages":["npm:pi-mcp-adapter@7.0.1"]}`)
+		adapterPath := filepath.Join(f.home, ".pi", "agent", "mcp-adapter.json")
+		const userAdapter = `{"settings":{"toolPrefix":"server"},"mcpServers":{"other":{"command":"echo"}}}`
+		setupWriteFile(t, adapterPath, userAdapter)
+
+		code, stdout, stderr := f.run(f.env(), "--yes", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("upgrade exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if !strings.Contains(stdout, "setting Pi exposure to direct for pi-mcp-adapter") || !strings.Contains(stdout, "Pi (pi): updated") {
+			t.Fatalf("stdout missing adapter upgrade detail:\n%s", stdout)
+		}
+		if calls := f.calls(); len(calls) != 1 || !strings.Contains(calls[0], "[--exposure] [direct]") {
+			t.Fatalf("calls = %q, want --exposure direct", calls)
+		}
+
+		code, stdout, stderr = f.run(f.env(), "--yes", "--undo", "--harness", "pi", "--skill", "off")
+		if code != 0 {
+			t.Fatalf("undo exit = %d (stderr=%q)\nstdout:\n%s", code, stderr, stdout)
+		}
+		if !strings.Contains(stdout, "Pi (pi): removed") {
+			t.Fatalf("undo stdout missing removed:\n%s", stdout)
+		}
+		if got, err := os.ReadFile(adapterPath); err != nil || string(got) != userAdapter { //nolint:gosec // G304: test file.
+			t.Fatalf("undo touched user mcp-adapter.json: got=%q err=%v", got, err)
+		}
+	})
 }
 
 func TestSetupSeesAToolOutsidePATHOnMacOS(t *testing.T) {

@@ -105,7 +105,17 @@ exit 2
   "mcp add")
     printf '1\n' > "$dir/state-NAME"
     mkdir -p "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-    printf '{"mcpServers":{"webtile-scrape":{"command":"%s","args":["mcp"]}}}\n' "$FAKE_EXE" > "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
+    exp=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--exposure" ]; then exp="$a"; break; fi
+      prev="$a"
+    done
+    if [ -n "$exp" ]; then
+      printf '{"mcpServers":{"webtile-scrape":{"command":"%s","args":["mcp"],"exposure":"%s"}}}\n' "$FAKE_EXE" "$exp" > "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
+    else
+      printf '{"mcpServers":{"webtile-scrape":{"command":"%s","args":["mcp"]}}}\n' "$FAKE_EXE" > "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
+    fi
     echo "Added global MCP server webtile"; exit 0 ;;
   "mcp remove")
     if [ "$registered" = 1 ] && [ ! -f "$dir/gone-NAME" ]; then
