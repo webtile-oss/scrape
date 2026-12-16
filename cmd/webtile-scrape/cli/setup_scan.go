@@ -261,18 +261,23 @@ func withCodexEnvVars(text, key string, names []string) (string, bool) {
 	return strings.Join(lines, "\n"), true
 }
 
-// editCodexEnvVars sets env_vars on the product's entry in the Codex configuration file at path. It writes through a
-// temporary file in the same folder, keeps the file's mode, and puts the old content back when the result no longer scans
-// as a valid configuration.
+// editCodexEnvVars sets env_vars on the product's entry in the Codex configuration file at path. A configuration file is
+// often a link into a dotfile repository, so the edit resolves every link first and works on the file that the link names:
+// the temporary file is made next to that file, renamed onto it, and given its mode, and the link stays a link. The old
+// content is put back when the result no longer scans as a valid configuration.
 func editCodexEnvVars(path string, names []string, scanEnv harnesscan.Env) error {
-	info, err := os.Stat(path)
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
+		return fmt.Errorf("%s is not a regular file", target)
 	}
-	original, err := os.ReadFile(path) //nolint:gosec // G304: the user's own Codex configuration file.
+	original, err := os.ReadFile(target) //nolint:gosec // G304: the user's own Codex configuration file.
 	if err != nil {
 		return err
 	}
@@ -283,12 +288,12 @@ func editCodexEnvVars(path string, names []string, scanEnv harnesscan.Env) error
 	if edited == string(original) {
 		return nil
 	}
-	if err := replaceFileAtomically(path, []byte(edited), info.Mode().Perm()); err != nil {
+	if err := replaceFileAtomically(target, []byte(edited), info.Mode().Perm()); err != nil {
 		return err
 	}
 	res := harnesscan.Scan(setupProduct(), scanEnv)
 	if h := res.Harness("codex"); h == nil || h.UserFileProblem() != nil {
-		if rerr := replaceFileAtomically(path, original, info.Mode().Perm()); rerr != nil {
+		if rerr := replaceFileAtomically(target, original, info.Mode().Perm()); rerr != nil {
 			return errors.Join(errors.New("the edited Codex configuration could not be read back"), rerr)
 		}
 		return errors.New("the edited Codex configuration could not be read back, so setup restored the previous file")
@@ -296,9 +301,16 @@ func editCodexEnvVars(path string, names []string, scanEnv harnesscan.Env) error
 	return nil
 }
 
-// replaceFileAtomically writes data to path through a temporary file in the same folder, so a reader never sees half of it.
+// replaceFileAtomically writes data to the file at path through a temporary file in the same folder, so a reader never
+// sees half of it. A symbolic link at path is resolved first: the temporary file is made next to the file that the link
+// names, so the rename replaces that file and the link keeps pointing at it. The new file has mode mode. A path whose
+// links lead nowhere is an error, and nothing is created.
 func replaceFileAtomically(path string, data []byte, mode fs.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+"-*")
 	if err != nil {
 		return err
 	}
@@ -311,7 +323,7 @@ func replaceFileAtomically(path string, data []byte, mode fs.FileMode) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(name, path)
+		err = os.Rename(name, target)
 	}
 	if err != nil {
 		_ = os.Remove(name)

@@ -480,3 +480,52 @@ func TestSetupSkillKeepsTheSharedCopyWhenAnotherToolReadsIt(t *testing.T) {
 		t.Fatalf("stdout:\n%s", stdout)
 	}
 }
+
+// TestSetupSkillForCodexNeverWritesThroughALinkedFile covers the two skill paths that this branch added for Codex: a linked
+// SKILL.md in the Codex folder is not replaced, and a linked file in the older shared location is not deleted. The link and
+// its target stay as they were.
+func TestSetupSkillForCodexNeverWritesThroughALinkedFile(t *testing.T) {
+	f := newSetupFixture(t, "codex")
+	env := f.env()
+	const mine = "---\nname: webtile-scrape\ndescription: managed elsewhere\n---\n\nmine\n"
+	managed := string(agentskill.Render(f.exe))
+	elsewhere := filepath.Join(f.dir, "dotfiles", "skills")
+	writeFile(t, filepath.Join(elsewhere, "new.md"), mine)
+	writeFile(t, filepath.Join(elsewhere, "old.md"), managed)
+	for link, target := range map[string]string{
+		codexSkill(f.home):  filepath.Join(elsewhere, "new.md"),
+		agentsSkill(f.home): filepath.Join(elsewhere, "old.md"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, args := range [][]string{{"--yes", "--harness", "codex"}, {"--undo", "--yes", "--harness", "codex"}} {
+		code, stdout, stderr := f.run(env, args...)
+		if code != 0 {
+			t.Fatalf("%v: exit code = %d (stderr %q)\n%s", args, code, stderr, stdout)
+		}
+		for link, target := range map[string]string{
+			codexSkill(f.home):  filepath.Join(elsewhere, "new.md"),
+			agentsSkill(f.home): filepath.Join(elsewhere, "old.md"),
+		} {
+			info, err := os.Lstat(link)
+			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("%v: %s is no longer a link: %v, %v", args, link, info, err)
+			}
+			if got, err := os.Readlink(link); err != nil || got != target {
+				t.Fatalf("%v: Readlink(%s) = %q, %v; want %q", args, link, got, err, target)
+			}
+		}
+		if got := string(readSkill(t, filepath.Join(elsewhere, "new.md"))); got != mine {
+			t.Fatalf("%v: the linked Codex skill was written through: %q", args, got)
+		}
+		if got := string(readSkill(t, filepath.Join(elsewhere, "old.md"))); got != managed {
+			t.Fatalf("%v: the linked shared skill was changed: %q", args, got)
+		}
+	}
+}
