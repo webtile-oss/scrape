@@ -137,9 +137,11 @@ type setupPlan struct {
 }
 
 // setupStep is one command or file change of a plan. show is how the user reads it; run performs it.
+// notes optionally collects non-fatal warnings emitted after a successful apply.
 type setupStep struct {
-	show string
-	run  func(ctx context.Context) error
+	show  string
+	run   func(ctx context.Context) error
+	notes *[]string
 }
 
 // setupRun carries the settings of one setup invocation into planning and execution.
@@ -404,13 +406,29 @@ func applySetupPlans(ctx context.Context, plans []setupPlan, undo bool, stdout, 
 			_, _ = fmt.Fprintf(stderr, "webtile-scrape: setup: %s: %v\n", p.label, err)
 		case undo || p.verb == "remove":
 			_, _ = fmt.Fprintf(stdout, "%s: removed\n", p.label)
+			writeApplyNotes(stdout, p.steps)
 		case p.verb == "update":
 			_, _ = fmt.Fprintf(stdout, "%s: updated\n", p.label)
+			writeApplyNotes(stdout, p.steps)
 		default:
 			_, _ = fmt.Fprintf(stdout, "%s: added\n", p.label)
+			writeApplyNotes(stdout, p.steps)
 		}
 	}
 	return failures
+}
+
+// writeApplyNotes prints non-fatal post-apply notes indented with four spaces so summary parsers
+// treat them as advisory details attached to the preceding status line.
+func writeApplyNotes(w io.Writer, steps []setupStep) {
+	for _, step := range steps {
+		if step.notes == nil {
+			continue
+		}
+		for _, note := range *step.notes {
+			_, _ = fmt.Fprintf(w, "    note: %s\n", stripANSI(note))
+		}
+	}
 }
 
 // finishSetup prints the browser check and the next steps for the tools that are connected, and returns the exit code.
@@ -911,13 +929,14 @@ func (r setupRun) commandStep(tool setupTool, bin, verb string, args []string) s
 	}
 }
 
-// verifiedAddStep runs "add" for opencode, whose global config other installed copies also read: opencode 2 writes
-// mcp.servers, which opencode 1 releases before 1.18 reject. It snapshots the global config files, runs the add, checks
-// the result with every copy of opencode on the machine, and restores the files when the add fails or a copy cannot read
-// the result.
+// verifiedAddStep runs "add" for opencode, snapshotting global config files first, verifying the
+// active binary can read the result (restoring the files on failure), and recording any stale or
+// failing secondary opencode installs as non-fatal notes.
 func (r setupRun) verifiedAddStep(tool setupTool, bin string, args []string) setupStep {
+	var notes []string
 	return setupStep{
-		show: quoteCommand(append([]string{tool.bin}, args...)),
+		show:  quoteCommand(append([]string{tool.bin}, args...)),
+		notes: &notes,
 		run: func(ctx context.Context) error {
 			snaps, err := snapshotFiles(opencodeConfigFiles(r.env))
 			if err != nil {
@@ -927,10 +946,16 @@ func (r setupRun) verifiedAddStep(tool setupTool, bin string, args []string) set
 			if err == nil && res.exitCode != 0 {
 				err = res.describe(fmt.Sprintf("%s exited with status %d", tool.bin, res.exitCode))
 			}
+			var warnings []string
 			if err == nil {
-				err = verifyOpencodeReaders(ctx, r.isolated, opencodeBinaries(r.env, bin), r.childEnv)
+				var scanned []harnesscan.Binary
+				if h := r.scan.Harness(tool.name); h != nil {
+					scanned = h.Binaries
+				}
+				warnings, err = verifyOpencodeReaders(ctx, r.isolated, opencodeBinaries(r.env, bin, scanned), r.childEnv)
 			}
 			if err == nil {
+				notes = append(notes[:0], warnings...)
 				return nil
 			}
 			if rerr := restoreFiles(snaps); rerr != nil {

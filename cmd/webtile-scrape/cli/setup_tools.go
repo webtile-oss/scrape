@@ -51,8 +51,8 @@ type setupTool struct {
 	cursorFallback bool
 	// next is the step that the user takes after the tool is connected.
 	next string
-	// verifiedAdd snapshots the tool's global config files before "add", checks the result afterwards with every copy
-	// of the tool on the machine, and restores the files when the add fails or one of them cannot read the result.
+	// verifiedAdd snapshots the tool's global config files before "add", verifies the active binary can
+	// read the result (restoring the files on failure), and surfaces secondary-install issues as notes.
 	verifiedAdd bool
 }
 
@@ -263,8 +263,8 @@ func opencodeGate(ctx context.Context, dir, bin string, environ []string) (strin
 	if errMajor != nil || errMinor != nil {
 		return fmt.Sprintf("could not read the opencode version from %q", version), nil
 	}
-	if major < opencodeMinMajor || (major == opencodeMinMajor && minor < opencodeMinMinor) {
-		return fmt.Sprintf("opencode %s is older than %d.%d; upgrade it with opencode upgrade and run webtile-scrape setup again", version, opencodeMinMajor, opencodeMinMinor), nil
+	if !opencodeSupportsAdd(major, minor) {
+		return fmt.Sprintf("%s is older than %d.%d; upgrade it with opencode upgrade and run webtile-scrape setup again", opencodeLabel(version), opencodeMinMajor, opencodeMinMinor), nil
 	}
 	return "", nil
 }
