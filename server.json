@@ -3,7 +3,7 @@
   "name": "io.github.webtile-oss/scrape",
   "title": "Webtile Scrape",
   "description": "Single-binary web scraper and native MCP server.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "websiteUrl": "https://webtile.sh/scrape/",
   "repository": {
     "url": "https://github.com/webtile-oss/scrape",

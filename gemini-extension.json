@@ -1,6 +1,6 @@
 {
   "name": "webtile-scrape",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Single-binary web scraper and native MCP server.",
   "mcpServers": {
     "webtile-scrape": {
