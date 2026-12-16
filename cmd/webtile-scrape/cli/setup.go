@@ -896,7 +896,7 @@ func (r setupRun) commandStep(tool setupTool, bin, verb string, args []string) s
 			if err != nil {
 				return err
 			}
-			output := res.stdout + res.stderr
+			output := stripANSI(res.stdout + res.stderr)
 			if verb == "add" && tool.addedText != "" && strings.Contains(output, tool.addedText) {
 				return errAlreadyAdded
 			}

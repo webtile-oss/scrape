@@ -170,11 +170,24 @@ type setupResult struct {
 	exitCode int
 }
 
-// describe returns an error that names reason and carries the tool's own error text, stderr first and stdout after.
+// ansiEscapePattern matches ANSI terminal escape sequences (CSI color/cursor codes, OSC
+// hyperlink/title sequences, and short ESC sequences) so relayed CLI output stays plain text.
+var ansiEscapePattern = regexp.MustCompile(`\x1b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]+[@-~]|[@-Z\\^_])`)
+
+// stripANSI removes ANSI terminal escape sequences from s.
+func stripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	return ansiEscapePattern.ReplaceAllString(s, "")
+}
+
+// describe returns an error that names reason and carries the tool's own error text, stderr first and stdout after,
+// with ANSI terminal escape sequences removed.
 func (r setupResult) describe(reason string) error {
-	text := strings.TrimSpace(r.stderr)
+	text := strings.TrimSpace(stripANSI(r.stderr))
 	if text == "" {
-		text = strings.TrimSpace(r.stdout)
+		text = strings.TrimSpace(stripANSI(r.stdout))
 	}
 	if text == "" {
 		return errors.New(reason)
@@ -240,7 +253,7 @@ func opencodeGate(ctx context.Context, dir, bin string, environ []string) (strin
 	if res.exitCode != 0 {
 		return "", res.describe("opencode --version failed")
 	}
-	version := strings.TrimSpace(res.stdout)
+	version := strings.TrimSpace(stripANSI(res.stdout))
 	match := versionPattern.FindStringSubmatch(version)
 	if match == nil {
 		return fmt.Sprintf("could not read the opencode version from %q", version), nil
