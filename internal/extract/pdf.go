@@ -104,7 +104,7 @@ func runPDFToText(ctx context.Context, bin string, body []byte, maxPages int) (s
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.WaitDelay = pdfWaitDelay
-	err := cmd.Run()
+	err := runPDFCommand(cmd)
 
 	switch {
 	case ctx.Err() != nil:

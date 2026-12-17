@@ -47,3 +47,12 @@ func stopProcessGroup(pgid int) error {
 		time.Sleep(processGroupPoll)
 	}
 }
+
+// trackBrowserProcess is a no-op on Unix, where isolateBrowserProcess already places the browser in its own process group.
+func trackBrowserProcess(int) {}
+
+// lockProfileDir is a no-op on Unix, where SIGKILL of the process group releases profile directories cleanly.
+func lockProfileDir(string) func() { return func() {} }
+
+// sweepStaleProfileDirs is a no-op on Unix.
+func sweepStaleProfileDirs(string) {}

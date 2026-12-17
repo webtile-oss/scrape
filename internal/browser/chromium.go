@@ -181,12 +181,15 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	sweepStaleProfileDirs(p.cfg.ProfileRoot)
 	profileDir, err := os.MkdirTemp(p.cfg.ProfileRoot, profilePrefix)
 	if err != nil {
 		return nil, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "create browser profile directory", err)
 	}
+	unlockProfile := lockProfileDir(profileDir)
 	launchTmp, err := p.launchTempDir()
 	if err != nil {
+		unlockProfile()
 		p.removeProfile(profileDir, "")
 		return nil, err
 	}
@@ -198,6 +201,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		OnBlock:             blocks.record,
 	})
 	if err != nil {
+		unlockProfile()
 		p.removeProfile(profileDir, launchTmp)
 		return nil, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "start browser proxy", err)
 	}
@@ -230,6 +234,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		if cerr := proxy.Close(); cerr != nil {
 			p.logger.Warn("close browser proxy after failed launch", "err", cerr)
 		}
+		unlockProfile()
 		p.removeProfile(profileDir, launchTmp)
 		return nil, err
 	}
@@ -252,6 +257,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 	select {
 	case err := <-started:
 		pgid = processGroupOf(rootCtx)
+		trackBrowserProcess(pgid)
 		if err != nil {
 			return fail(pgid, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "start browser", err))
 		}
@@ -289,6 +295,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		userAgent:         userAgent(runtime.GOOS, major),
 		userAgentMetadata: userAgentMetadata(runtime.GOOS, runtime.GOARCH, fullVersion, major),
 		maxBodyBytes:      p.cfg.MaxBodyBytes,
+		unlockProfile:     unlockProfile,
 		remove:            p.removeProfile,
 	}, nil
 }
@@ -429,8 +436,9 @@ type chromeBrowser struct {
 	// userAgentMetadata is the client hints that match userAgent.
 	userAgentMetadata *emulation.UserAgentMetadata
 	// maxBodyBytes caps the serialized document of one render, in UTF-8 bytes.
-	maxBodyBytes int64
-	remove       func(profileDir, launchTmp string)
+	maxBodyBytes  int64
+	unlockProfile func()
+	remove        func(profileDir, launchTmp string)
 	// afterCapture is a test seam. It runs after captureHTML has read and released the captured document, with the tab
 	// that rendered it and the object id that held it. Production leaves it nil.
 	afterCapture func(tabCtx context.Context, objectID cdpruntime.RemoteObjectID)
@@ -458,6 +466,9 @@ func (b *chromeBrowser) Stop() error {
 		}
 		if err := b.proxy.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close browser proxy: %w", err))
+		}
+		if b.unlockProfile != nil {
+			b.unlockProfile()
 		}
 		b.remove(b.profileDir, b.launchTmp)
 		b.stopErr = errors.Join(errs...)

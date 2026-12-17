@@ -15,3 +15,8 @@ func setPDFProcessGroup(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// runPDFCommand runs cmd directly on Unix, where Setpgid already isolates the process group.
+func runPDFCommand(cmd *exec.Cmd) error {
+	return cmd.Run()
+}

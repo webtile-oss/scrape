@@ -338,12 +338,13 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 		Spawn:      mcpSpawn,
 		Logger:     logger,
 	}
-	// Defer daemon startup until the first tool call when using default Unix-socket MCP mode and no
-	// daemon is already running. Read-only health checks like `pi mcp list --json` (initialize +
-	// tools/list inside a scrubbed environment) then finish without booting a persistent daemon
-	// whose missing WEBTILE_SCRAPE_* env vars would poison later sessions (FLT-014).
-	if len(runtimeFlags) == 0 && !s.tcp && s.authToken == "" && s.socketPath() != "" {
-		if !probeLiveUnixDaemon(ctx, s.socketPath(), logger) {
+	// Defer daemon startup until the first tool call when using default local MCP mode (Unix socket on
+	// Unix, default loopback TCP on Windows) and no daemon is already running. Read-only health checks
+	// like `pi mcp list --json` (initialize + tools/list inside a scrubbed environment) then finish
+	// without booting a persistent daemon whose missing WEBTILE_SCRAPE_* env vars would poison later
+	// sessions.
+	if len(runtimeFlags) == 0 && !s.tcp && s.authToken == "" {
+		if !probeLiveLocalDaemon(ctx, s.socketPath(), s.listen, logger) {
 			return newDaemonBackend(nil, func(ctx context.Context) (*client.Client, error) {
 				c, err := ensureClient(ctx, opts, wantEgress, runtimeFlags)
 				if err != nil {
@@ -378,6 +379,15 @@ func attachError(err error) error {
 		` (run "webtile-scrape doctor"; "webtile-scrape daemon stop" stops a stuck daemon)`, err)
 }
 
+// probeLiveLocalDaemon reports whether a local daemon is already answering on socketPath (Unix) or
+// loopback listen address (Windows) without starting one.
+func probeLiveLocalDaemon(ctx context.Context, socketPath, listen string, logger *slog.Logger) bool {
+	if socketPath != "" {
+		return probeLiveUnixDaemon(ctx, socketPath, logger)
+	}
+	return probeLiveTCPDaemon(ctx, listen, logger)
+}
+
 // probeLiveUnixDaemon reports whether a daemon is already answering on socketPath without starting one.
 func probeLiveUnixDaemon(ctx context.Context, socketPath string, logger *slog.Logger) bool {
 	if socketPath == "" {
@@ -391,6 +401,22 @@ func probeLiveUnixDaemon(ctx context.Context, socketPath string, logger *slog.Lo
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, err = c.Health(probeCtx)
+	return err == nil
+}
+
+// probeLiveTCPDaemon reports whether a local daemon is already answering on listen without starting one.
+// The timeout stays short so unbound loopback ports on Windows do not stall MCP initialize.
+func probeLiveTCPDaemon(ctx context.Context, listen string, logger *slog.Logger) bool {
+	if listen == "" {
+		return false
+	}
+	c, err := client.New(client.Options{BaseURL: "http://" + listen, Logger: logger})
+	if err != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	_, err = c.Health(probeCtx)
 	return err == nil
