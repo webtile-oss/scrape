@@ -44,6 +44,9 @@ func healthyHost() doctorHost {
 		browserVersion: func(string) (string, error) {
 			return "Chromium 150.0.0.0", nil
 		},
+		browserInstallVersion: func(string) (string, bool) {
+			return "", false
+		},
 		lookPath: func(string) (string, error) {
 			return "/usr/bin/pdftotext", nil
 		},
@@ -965,4 +968,65 @@ func TestDoctorDaemonVersionAndMCPChecks(t *testing.T) {
 			t.Fatalf("mcp = %+v", m)
 		}
 	})
+}
+
+// TestDoctorBrowserVersionOnWindows checks the Windows reading of the browser version: the install folder first, without
+// running the browser, then the run, and an OK line without a version when neither answers.
+func TestDoctorBrowserVersionOnWindows(t *testing.T) {
+	t.Parallel()
+
+	const exe = `C:\Program Files\Google\Chrome\Application\chrome.exe`
+	tests := []struct {
+		name     string
+		install  func(string) (string, bool)
+		run      func(string) (string, error)
+		wantLine string
+		wantRun  bool
+	}{
+		{
+			name:     "install folder names the version and the browser is not run",
+			install:  func(string) (string, bool) { return "Chrome 131.0.6778.85", true },
+			run:      func(string) (string, error) { return "", errors.New("must not run") },
+			wantLine: "OK browser binary: Chrome 131.0.6778.85 at " + exe,
+		},
+		{
+			name:     "no install folder and the run answers",
+			install:  func(string) (string, bool) { return "", false },
+			run:      func(string) (string, error) { return "Chrome 159.0.8154.6", nil },
+			wantLine: "OK browser binary: Chrome 159.0.8154.6 at " + exe,
+			wantRun:  true,
+		},
+		{
+			name:     "no install folder and no answer is OK without a version",
+			install:  func(string) (string, bool) { return "", false },
+			run:      func(string) (string, error) { return "", errEmptyVersion },
+			wantLine: "OK browser binary: version not reported on Windows at " + exe,
+			wantRun:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			host := healthyHost()
+			host.goos = "windows"
+			host.findBrowser = func(string) (string, error) { return exe, nil }
+			host.browserInstallVersion = tt.install
+			ran := false
+			host.browserVersion = func(path string) (string, error) {
+				ran = true
+				return tt.run(path)
+			}
+			code, stdout, _ := runDoctorTest(t, nil, host)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0", code)
+			}
+			if !strings.Contains(stdout, tt.wantLine) {
+				t.Fatalf("stdout = %q, want %q", stdout, tt.wantLine)
+			}
+			if ran != tt.wantRun {
+				t.Fatalf("browser run = %v, want %v", ran, tt.wantRun)
+			}
+		})
+	}
 }

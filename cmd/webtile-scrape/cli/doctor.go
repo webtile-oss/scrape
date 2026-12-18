@@ -63,6 +63,9 @@ type doctorHost struct {
 	findBrowser func(explicit string) (string, error)
 	// browserVersion runs the binary at path with --version and returns the engine version it reports.
 	browserVersion func(path string) (string, error)
+	// browserInstallVersion returns the version that the install folder of the browser at path names, without running it.
+	// It is consulted on Windows only. Tests replace it.
+	browserInstallVersion func(path string) (string, bool)
 	// lookPath resolves a command name on PATH.
 	lookPath func(file string) (string, error)
 	// isBlockedIP reports whether an address is rejected by the SSRF guard.
@@ -96,13 +99,14 @@ func defaultDoctorHost() doctorHost {
 		findBrowser: func(explicit string) (string, error) {
 			return browser.FindBinary(explicit, env)
 		},
-		browserVersion: queryBrowserVersion,
-		lookPath:       exec.LookPath,
-		isBlockedIP:    netutil.IsBlockedIP,
-		daemonProbe:    probeDaemon,
-		egressProbe:    probeEgress,
-		daemonInspect:  inspectDefaultDaemon,
-		mcpStart:       checkMCPStart,
+		browserVersion:        queryBrowserVersion,
+		browserInstallVersion: installedBrowserVersion,
+		lookPath:              exec.LookPath,
+		isBlockedIP:           netutil.IsBlockedIP,
+		daemonProbe:           probeDaemon,
+		egressProbe:           probeEgress,
+		daemonInspect:         inspectDefaultDaemon,
+		mcpStart:              checkMCPStart,
 		harnessScan: func() harnesscan.Result {
 			return harnesscan.Scan(setupProduct(), harnesscan.DefaultEnv())
 		},
@@ -379,16 +383,27 @@ func checkHostMemory(cfg config.Config, host doctorHost) checkResult {
 }
 
 // checkBrowserBinary reports the Chrome or Chromium binary that browser tabs would launch, and the engine version it
-// reports. A binary that is found but cannot report a version is a WARN.
+// reports. A binary that is found but cannot report a version is a WARN, except on Windows, where Chrome and Edge print no
+// version to the console: there the version comes from the install folder, and when that names none, the check is OK
+// without a version.
 func checkBrowserBinary(cfg config.Config, host doctorHost) checkResult {
 	const label = "browser binary"
 	path, err := host.findBrowser(cfg.BrowserBin)
 	if err != nil {
 		return checkResult{status: statusWarn, label: label, detail: browserMissingDetail}
 	}
-	version, err := host.browserVersion(path)
-	if err != nil {
-		return checkResult{status: statusWarn, label: label, detail: fmt.Sprintf("%s exists but could not be queried for its version: %v", path, err)}
+	version, found := "", false
+	if host.goos == "windows" {
+		version, found = host.browserInstallVersion(path)
+	}
+	if !found {
+		version, err = host.browserVersion(path)
+		if err != nil {
+			if host.goos != "windows" {
+				return checkResult{status: statusWarn, label: label, detail: fmt.Sprintf("%s exists but could not be queried for its version: %v", path, err)}
+			}
+			version = "version not reported on Windows"
+		}
 	}
 	detail := fmt.Sprintf("%s at %s", version, path)
 	if !browser.IsHeadlessShell(path) {
