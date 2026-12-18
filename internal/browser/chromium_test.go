@@ -28,6 +28,7 @@ func TestChromiumFlags(t *testing.T) {
 		{"proxy-bypass-list", "<-loopback>"},
 		{"host-resolver-rules", "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"},
 		{"user-data-dir", profile},
+		{"crash-dumps-dir", filepath.Join(profile, "crash-dumps")},
 	}
 	tests := []struct {
 		name      string
@@ -286,10 +287,10 @@ func TestBrowserEnv(t *testing.T) {
 func TestBrowserEnvOptions(t *testing.T) {
 	t.Parallel()
 
-	if got := browserEnvOptions(""); len(got) != 2 {
+	if got := browserEnvOptions("", nil); len(got) != 2 {
 		t.Fatalf("browserEnvOptions(\"\") has %d options, want 2: the no-inherit switch and the scrubbed environment", len(got))
 	}
-	if got := browserEnvOptions("/run/user/1000/webtile/scrape/b/b123"); len(got) != 2 {
+	if got := browserEnvOptions("/run/user/1000/webtile/scrape/b/b123", []string{"XDG_CACHE_HOME=/p/cache"}); len(got) != 2 {
 		t.Fatalf("browserEnvOptions(dir) has %d options, want 2: the no-inherit switch and the scrubbed environment", len(got))
 	}
 }

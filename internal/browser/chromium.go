@@ -60,11 +60,18 @@ func chromiumFlags(profileDir, proxyAddr string, noSandbox bool) []chromiumFlag 
 		{"proxy-bypass-list", "<-loopback>"},
 		{"host-resolver-rules", "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"},
 		{"user-data-dir", profileDir},
+		{"crash-dumps-dir", crashDumpDir(profileDir)},
 	}
 	if noSandbox {
 		flags = append(flags, chromiumFlag{"no-sandbox", ""})
 	}
 	return flags
+}
+
+// crashDumpDir returns the directory of the crash dumps and the crashpad database of one browser launch. It lies inside
+// the profile directory, so it is removed with the profile.
+func crashDumpDir(profileDir string) string {
+	return filepath.Join(profileDir, "crash-dumps")
 }
 
 // parseChromeMajor returns the major version of a Browser.getVersion product such as
@@ -187,6 +194,12 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		return nil, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "create browser profile directory", err)
 	}
 	unlockProfile := lockProfileDir(profileDir)
+	stateEnv, err := prepareBrowserDirs(profileDir, os.Getenv)
+	if err != nil {
+		unlockProfile()
+		p.removeProfile(profileDir, "")
+		return nil, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "create browser state directories", err)
+	}
 	launchTmp, err := p.launchTempDir()
 	if err != nil {
 		unlockProfile()
@@ -218,7 +231,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 	}
 	flags := append(chromiumFlags(profileDir, proxy.Addr(), p.cfg.NoSandbox), p.cfg.extraChromiumFlags...)
 	opts = append(opts, flagOptions(flags)...)
-	opts = append(opts, browserEnvOptions(launchTmp)...)
+	opts = append(opts, browserEnvOptions(launchTmp, stateEnv)...)
 	allocCtx, allocStop := chromedp.NewExecAllocator(sessCtx, opts...)
 	rootCtx, rootCancel := chromedp.NewContext(allocCtx)
 
@@ -377,10 +390,73 @@ func isWebtileEnvName(name string) bool {
 	return len(name) >= len(webtileEnvPrefix) && strings.EqualFold(name[:len(webtileEnvPrefix)], webtileEnvPrefix)
 }
 
+// prepareBrowserDirs makes the directories that Chromium writes into during one launch, inside profileDir, and returns
+// the environment entries that point the XDG configuration and cache directories at them. A variable that is set to a
+// writable directory keeps that directory and gets no entry. An unset or unwritable variable gets an entry, so the
+// browser never starts with a directory it cannot write: Alpine's chromium wrapper stats $XDG_CONFIG_HOME and crashpad
+// needs a database directory. The crash dump directory is always made, because crashDumpDir passes it to Chromium.
+func prepareBrowserDirs(profileDir string, getenv func(string) string) ([]string, error) {
+	var env []string
+	for _, dir := range []struct{ name, sub string }{{"XDG_CONFIG_HOME", "config"}, {"XDG_CACHE_HOME", "cache"}} {
+		if dirWritable(getenv(dir.name)) {
+			continue
+		}
+		path := filepath.Join(profileDir, dir.sub)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return nil, err
+		}
+		env = append(env, dir.name+"="+path)
+	}
+	if err := os.MkdirAll(crashDumpDir(profileDir), 0o700); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// dirWritable reports whether dir is an existing directory that the process can write to. It creates and removes a probe
+// file in dir. An empty dir is not writable.
+func dirWritable(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".webtile-probe-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
 // browserEnvOptions returns the allocator options that scrub WEBTILE_* variables from Chromium's environment and,
-// when dir is non-empty, set TMPDIR, TMP, and TEMP to dir, each exactly once.
-func browserEnvOptions(dir string) []chromedp.ExecAllocatorOption {
-	return []chromedp.ExecAllocatorOption{chromedp.NoInheritEnv, chromedp.Env(browserEnv(os.Environ(), dir)...)}
+// when dir is non-empty, set TMPDIR, TMP, and TEMP to dir, each exactly once. The entries of state, each NAME=value, then
+// replace the variables of the same names.
+func browserEnvOptions(dir string, state []string) []chromedp.ExecAllocatorOption {
+	env := browserEnv(os.Environ(), dir)
+	env = withEnvEntries(env, state)
+	return []chromedp.ExecAllocatorOption{chromedp.NoInheritEnv, chromedp.Env(env...)}
+}
+
+// withEnvEntries returns environ without the entries whose names appear in entries, followed by entries.
+func withEnvEntries(environ, entries []string) []string {
+	names := make([]string, 0, len(entries))
+	for _, kv := range entries {
+		name, _, _ := strings.Cut(kv, "=")
+		names = append(names, name)
+	}
+	out := make([]string, 0, len(environ)+len(entries))
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(names, name) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, entries...)
 }
 
 // browserEnv returns environ with every WEBTILE_* entry removed (case-insensitively) and, when dir is non-empty,
