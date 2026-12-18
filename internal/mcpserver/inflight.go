@@ -19,11 +19,81 @@ var stdinDrainTimeout = 30 * time.Second
 // methodCancelled is the notification with which the peer cancels one of its requests.
 const methodCancelled = "notifications/cancelled"
 
+// methodInitialize is the request that negotiates the protocol version of the session.
+const methodInitialize = "initialize"
+
 // wireMessage holds the fields of a JSON-RPC message that RunStdio needs to track its requests.
 type wireMessage struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+}
+
+// negotiation records the protocol version of the session from the server's own initialize result, so that the line checks
+// know whether the SDK accepts a batch array. The SDK sets its own copy of the version on another goroutine when initialize
+// completes, so a batch that reaches it before that point can still end the session on a version that refuses batches.
+type negotiation struct {
+	mu      sync.Mutex
+	initIDs map[string]bool // the IDs of the initialize requests passed to the SDK
+	version string          // result.protocolVersion of the first initialize result written, or ""
+}
+
+// newNegotiation returns a negotiation with no version known.
+func newNegotiation() *negotiation {
+	return &negotiation{initIDs: make(map[string]bool)}
+}
+
+// observeRead records the IDs of the initialize requests in one line of input.
+func (n *negotiation) observeRead(line []byte) {
+	for _, msg := range messagesIn(line) {
+		if msg.Method != methodInitialize {
+			continue
+		}
+		if key, ok := idKey(msg.ID); ok {
+			n.mu.Lock()
+			n.initIDs[key] = true
+			n.mu.Unlock()
+		}
+	}
+}
+
+// observeWrite records result.protocolVersion of the first successful response to an initialize request in one frame of
+// output. It runs before the frame is written, so a client that has read the result never finds the version unknown.
+func (n *negotiation) observeWrite(frame []byte) {
+	if !bytes.Contains(frame, []byte(`"protocolVersion"`)) {
+		return
+	}
+	for _, msg := range messagesIn(frame) {
+		key, ok := idKey(msg.ID)
+		if !ok || msg.Method != "" || len(msg.Result) == 0 {
+			continue
+		}
+		var result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if json.Unmarshal(msg.Result, &result) != nil || result.ProtocolVersion == "" {
+			continue
+		}
+		n.mu.Lock()
+		if n.initIDs[key] && n.version == "" {
+			n.version = result.ProtocolVersion
+		}
+		n.mu.Unlock()
+	}
+}
+
+// batchesAllowed reports whether the negotiated protocol version is known and accepts JSON-RPC batches. Only 2024-11-05
+// and 2025-03-26 do; before the initialize result is written, no version is known.
+func (n *negotiation) batchesAllowed() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch n.version {
+	case "2024-11-05", "2025-03-26":
+		return true
+	default:
+		return false
+	}
 }
 
 // pendingRequests holds the IDs of the requests that RunStdio has read and not answered yet. A request leaves the set when
@@ -70,6 +140,13 @@ func (p *pendingRequests) observeWrite(frame []byte) {
 			p.remove(key)
 		}
 	}
+}
+
+// has reports whether the request with the canonical ID key is still waiting for its answer.
+func (p *pendingRequests) has(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ids[key]
 }
 
 // remove deletes key from the set and signals a waiter.
@@ -151,6 +228,7 @@ type requestReader struct {
 	ctx     context.Context
 	in      io.Reader
 	pending *pendingRequests
+	session *negotiation
 	frames  *responseWriter
 	partial []byte // the start of a line that has not ended yet
 	ready   []byte // the accepted lines that the SDK has not read yet
@@ -212,10 +290,11 @@ func (r *requestReader) accept(line []byte) {
 	if len(line) == 0 {
 		return
 	}
-	if frame := lineRejection(line); frame != nil {
+	if frame := lineRejection(line, r.session.batchesAllowed, r.pending.has); frame != nil {
 		r.frames.reject(frame)
 		return
 	}
+	r.session.observeRead(line)
 	r.pending.observeRead(line)
 	r.ready = append(r.ready, line...)
 	r.ready = append(r.ready, '\n')
@@ -227,11 +306,16 @@ type responseWriter struct {
 	mu      sync.Mutex
 	out     io.Writer
 	pending *pendingRequests
+	session *negotiation
 }
 
 // Write writes p and then removes the requests that the frames in p answer. A response is recorded only after it is
-// written, so that the end of input never overtakes a response that is still being written.
+// written, so that the end of input never overtakes a response that is still being written. The negotiated protocol
+// version is recorded before the write, so that a batch sent after the client read the initialize result is judged by it.
 func (w *responseWriter) Write(p []byte) (int, error) {
+	for _, frame := range bytes.Split(p, []byte{'\n'}) {
+		w.session.observeWrite(frame)
+	}
 	n, err := w.write(p)
 	for _, frame := range bytes.Split(p, []byte{'\n'}) {
 		w.pending.observeWrite(frame)

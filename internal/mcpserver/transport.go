@@ -32,15 +32,22 @@ func StreamableHTTPHandler(server *mcp.Server) http.Handler {
 // -32600 Invalid Request. Both are written with id null, or with the request's id when it has a valid one, and the
 // session goes on. Such a line never reaches the SDK, so the SDK writes no other response to it.
 //
+// A JSON array (a batch) gets a -32600 with id null and the message "batch requests are not supported", unless the
+// server's initialize result has already named protocol version 2024-11-05 or 2025-03-26, the versions that accept
+// batches. The SDK learns the version on another goroutine, so leaving the decision to it can end the session. A batch
+// that is allowed is still refused when it repeats a request ID, or uses the ID of a request that is not answered yet,
+// because the SDK ends the session on both.
+//
 // When in ends, RunStdio waits up to stdinDrainTimeout for the requests that it read to be answered and written, so a
 // tool call that is still running is not cancelled by the end of input. A request that the client cancels is not waited
 // for: the SDK still answers it, with an isError result whose text is INTERNAL_ERROR "internal error", and the tool logs the
 // cancellation at debug level.
 func RunStdio(ctx context.Context, server *mcp.Server, in io.Reader, out io.Writer) error {
 	pending := newPendingRequests()
-	frames := &responseWriter{out: out, pending: pending}
+	session := newNegotiation()
+	frames := &responseWriter{out: out, pending: pending, session: session}
 	transport := &mcp.IOTransport{
-		Reader: io.NopCloser(&requestReader{ctx: ctx, in: in, pending: pending, frames: frames}),
+		Reader: io.NopCloser(&requestReader{ctx: ctx, in: in, pending: pending, session: session, frames: frames}),
 		Writer: nopWriteCloser{Writer: frames},
 	}
 	if err := server.Run(ctx, transport); err != nil {
@@ -79,28 +86,61 @@ func errorFrame(id json.RawMessage, code int, message string) []byte {
 	return append(data, '\n')
 }
 
+// batchNotSupported is the message of the -32600 response to a batch array that the session does not accept.
+const batchNotSupported = "batch requests are not supported"
+
 // lineRejection returns the error response for a line that must not reach the SDK, or nil when the SDK can take the line.
 // The line is not empty and has no line break. A line that is not valid JSON is a parse error. A JSON value that
 // jsonrpc.DecodeMessage refuses is an invalid request, and so is each element of a batch that it refuses, or an empty
-// batch: the SDK refuses every one of them with an error that ends the session. Every other line is left to the SDK.
-func lineRejection(line []byte) []byte {
+// batch: the SDK refuses every one of them with an error that ends the session. Any other batch is refused unless
+// batchesAllowed reports true, and an allowed batch is refused when it repeats a request ID or names one for which
+// inFlight reports true. Every other line is left to the SDK.
+func lineRejection(line []byte, batchesAllowed func() bool, inFlight func(key string) bool) []byte {
 	if !json.Valid(line) {
 		return errorFrame(nil, rpcParseError, "Parse error")
 	}
 	if line[0] == '[' {
-		var batch []json.RawMessage
-		if err := json.Unmarshal(line, &batch); err != nil || len(batch) == 0 {
-			return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
-		}
-		for _, raw := range batch {
-			if _, err := jsonrpc.DecodeMessage(raw); err != nil {
-				return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
-			}
-		}
-		return nil
+		return batchRejection(line, batchesAllowed, inFlight)
 	}
 	if _, err := jsonrpc.DecodeMessage(line); err != nil {
 		return errorFrame(requestID(line), rpcInvalidRequest, "Invalid Request")
+	}
+	return nil
+}
+
+// batchRejection returns the error response for a batch line that must not reach the SDK, or nil; see lineRejection.
+func batchRejection(line []byte, batchesAllowed func() bool, inFlight func(key string) bool) []byte {
+	var batch []json.RawMessage
+	if err := json.Unmarshal(line, &batch); err != nil || len(batch) == 0 {
+		return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
+	}
+	var calls []json.RawMessage
+	for _, raw := range batch {
+		msg, err := jsonrpc.DecodeMessage(raw)
+		if err != nil {
+			return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
+		}
+		if req, ok := msg.(*jsonrpc.Request); ok && req.IsCall() {
+			calls = append(calls, raw)
+		}
+	}
+	if !batchesAllowed() {
+		return errorFrame(nil, rpcInvalidRequest, batchNotSupported)
+	}
+	seen := make(map[string]bool, len(calls))
+	for _, raw := range calls {
+		var wire wireMessage
+		if json.Unmarshal(raw, &wire) != nil {
+			return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
+		}
+		key, ok := idKey(wire.ID)
+		if !ok {
+			continue
+		}
+		if seen[key] || inFlight(key) {
+			return errorFrame(nil, rpcInvalidRequest, "Invalid Request")
+		}
+		seen[key] = true
 	}
 	return nil
 }

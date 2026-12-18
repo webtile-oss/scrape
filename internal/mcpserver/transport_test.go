@@ -360,3 +360,182 @@ func TestRunStdioAcceptsLongLine(t *testing.T) {
 		t.Errorf("the 2 MiB request was not answered; stdout has %d bytes", len(out.String()))
 	}
 }
+
+// stdioFrame is the part of an output frame that the batch tests read.
+type stdioFrame struct {
+	ID    json.RawMessage `json:"id"`
+	Error *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// stdioFrames splits the output of RunStdio into its frames. A batch response line yields one frame per element.
+func stdioFrames(t *testing.T, out string) []stdioFrame {
+	t.Helper()
+	var frames []stdioFrame
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			var batch []stdioFrame
+			if err := json.Unmarshal([]byte(line), &batch); err != nil {
+				t.Fatalf("stdout batch line is not JSON: %q", line)
+			}
+			frames = append(frames, batch...)
+			continue
+		}
+		var frame stdioFrame
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			t.Fatalf("stdout line is not JSON: %q", line)
+		}
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+// TestRunStdioRefusesBatchOnModernProtocol sends a batch on a 2025-06-18 session, where the SDK refuses batches with an error
+// that ends the session when it already knows the version. The line checks must answer the batch with -32600 and keep the
+// session, every time: the test runs 50 sessions to show that the answer does not depend on goroutine timing.
+func TestRunStdioRefusesBatchOnModernProtocol(t *testing.T) {
+	t.Parallel()
+
+	batch := `[{"jsonrpc":"2.0","id":7,"method":"tools/list"}]` + "\n"
+	after := `{"jsonrpc":"2.0","id":42,"method":"tools/list"}` + "\n"
+	for run := range 50 {
+		var out syncBuffer
+		input := stdioInitialize + stdioInitialized + batch + after
+		if err := RunStdio(t.Context(), NewServer(okService(), "stdio-test"), strings.NewReader(input), &out); err != nil {
+			t.Fatalf("run %d: RunStdio returned %v, want nil", run, err)
+		}
+		var refused, answered7, answered42 bool
+		for _, frame := range stdioFrames(t, out.String()) {
+			switch {
+			case frame.Error != nil:
+				if frame.Error.Code != rpcInvalidRequest || string(frame.ID) != "null" || frame.Error.Message != batchNotSupported {
+					t.Fatalf("run %d: error frame = %+v (id %s), want -32600 %q with id null", run, *frame.Error, frame.ID, batchNotSupported)
+				}
+				refused = true
+			case string(frame.ID) == "7":
+				answered7 = true
+			case string(frame.ID) == "42":
+				answered42 = true
+			}
+		}
+		if !refused || answered7 || !answered42 {
+			t.Fatalf("run %d: refused=%v answered7=%v answered42=%v, want the batch refused and id 42 answered; stdout:\n%s",
+				run, refused, answered7, answered42, out.String())
+		}
+	}
+}
+
+// TestRunStdioRefusesBatchBeforeInitializeResult sends a batch as the first line, before any initialize result names a
+// protocol version. It must be refused with -32600, and the session must go on.
+func TestRunStdioRefusesBatchBeforeInitializeResult(t *testing.T) {
+	t.Parallel()
+
+	input := `[{"jsonrpc":"2.0","id":7,"method":"ping"}]` + "\n" + stdioInitialize
+	var out syncBuffer
+	if err := RunStdio(t.Context(), NewServer(okService(), "stdio-test"), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("RunStdio returned %v, want nil", err)
+	}
+	var refused, initialized bool
+	for _, frame := range stdioFrames(t, out.String()) {
+		if frame.Error != nil && frame.Error.Message == batchNotSupported && string(frame.ID) == "null" {
+			refused = true
+		}
+		if string(frame.ID) == "1" && frame.Error == nil {
+			initialized = true
+		}
+	}
+	if !refused || !initialized {
+		t.Fatalf("refused=%v initialized=%v, want both; stdout:\n%s", refused, initialized, out.String())
+	}
+}
+
+// legacyBatchSession starts RunStdio on a pipe, completes a 2024-11-05 handshake and waits until the initialize result is
+// written, so that the version that accepts batches is known. It returns the input writer, the output, and the channel
+// that receives the result of RunStdio.
+func legacyBatchSession(t *testing.T) (io.WriteCloser, *syncBuffer, <-chan error) {
+	t.Helper()
+	inR, inW := io.Pipe()
+	out := &syncBuffer{}
+	served := make(chan error, 1)
+	go func() { served <- RunStdio(t.Context(), NewServer(okService(), "stdio-test"), inR, out) }()
+	t.Cleanup(func() { _ = inW.Close() })
+
+	legacy := strings.Replace(stdioInitialize, "2025-06-18", "2024-11-05", 1)
+	if _, err := io.WriteString(inW, legacy); err != nil {
+		t.Fatalf("write initialize: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(out.String(), `"protocolVersion":"2024-11-05"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no 2024-11-05 initialize result; stdout:\n%s", out.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := io.WriteString(inW, stdioInitialized); err != nil {
+		t.Fatalf("write initialized: %v", err)
+	}
+	return inW, out, served
+}
+
+// TestRunStdioAcceptsBatchOnLegacyProtocol sends a batch after the initialize result named 2024-11-05, a version that
+// accepts batches. The SDK must answer it as a batch, and nothing may be refused.
+func TestRunStdioAcceptsBatchOnLegacyProtocol(t *testing.T) {
+	t.Parallel()
+
+	in, out, served := legacyBatchSession(t)
+	lines := `[{"jsonrpc":"2.0","id":7,"method":"tools/list"},{"jsonrpc":"2.0","id":8,"method":"tools/list"}]` + "\n" +
+		`{"jsonrpc":"2.0","id":42,"method":"tools/list"}` + "\n"
+	if _, err := io.WriteString(in, lines); err != nil {
+		t.Fatalf("write batch: %v", err)
+	}
+	_ = in.Close()
+	if err := <-served; err != nil {
+		t.Fatalf("RunStdio returned %v, want nil", err)
+	}
+	answered := make(map[string]bool)
+	for _, frame := range stdioFrames(t, out.String()) {
+		if frame.Error != nil {
+			t.Fatalf("error frame %+v with id %s, want none; stdout:\n%s", *frame.Error, frame.ID, out.String())
+		}
+		answered[string(frame.ID)] = true
+	}
+	for _, id := range []string{"7", "8", "42"} {
+		if !answered[id] {
+			t.Errorf("no response to id %s; stdout:\n%s", id, out.String())
+		}
+	}
+}
+
+// TestRunStdioRefusesBatchWithRepeatedID sends, on a session that accepts batches, a batch that repeats a request ID. The
+// SDK ends the session on it, so the line checks must answer it with -32600 and keep the session.
+func TestRunStdioRefusesBatchWithRepeatedID(t *testing.T) {
+	t.Parallel()
+
+	in, out, served := legacyBatchSession(t)
+	lines := `[{"jsonrpc":"2.0","id":7,"method":"tools/list"},{"jsonrpc":"2.0","id":7,"method":"tools/list"}]` + "\n" +
+		`{"jsonrpc":"2.0","id":42,"method":"tools/list"}` + "\n"
+	if _, err := io.WriteString(in, lines); err != nil {
+		t.Fatalf("write batch: %v", err)
+	}
+	_ = in.Close()
+	if err := <-served; err != nil {
+		t.Fatalf("RunStdio returned %v, want nil", err)
+	}
+	var refused, answered42 bool
+	for _, frame := range stdioFrames(t, out.String()) {
+		if frame.Error != nil && frame.Error.Code == rpcInvalidRequest && string(frame.ID) == "null" {
+			refused = true
+		}
+		if string(frame.ID) == "42" && frame.Error == nil {
+			answered42 = true
+		}
+	}
+	if !refused || !answered42 {
+		t.Fatalf("refused=%v answered42=%v, want both; stdout:\n%s", refused, answered42, out.String())
+	}
+}
