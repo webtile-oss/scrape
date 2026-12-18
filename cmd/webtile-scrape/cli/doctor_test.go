@@ -31,6 +31,7 @@ func healthyHost() doctorHost {
 		goos:       "linux",
 		goarch:     "amd64",
 		gomaxprocs: 8,
+		euid:       1000,
 		getenv:     func(string) string { return "" },
 		memoryLimit: func() int64 {
 			return math.MaxInt64
@@ -1026,6 +1027,42 @@ func TestDoctorBrowserVersionOnWindows(t *testing.T) {
 			}
 			if ran != tt.wantRun {
 				t.Fatalf("browser run = %v, want %v", ran, tt.wantRun)
+			}
+		})
+	}
+}
+
+// TestDoctorWarnsWhenRootWithoutNoSandbox checks that a root process on Linux without no-sandbox gets the sandbox WARN, and
+// that the WARN is absent for a non-root user, for the configured sandbox flag, and on other systems.
+func TestDoctorWarnsWhenRootWithoutNoSandbox(t *testing.T) {
+	t.Parallel()
+
+	const wantWarn = "WARN browser sandbox: running as root: Chromium refuses to start as root without --browser-no-sandbox"
+	tests := []struct {
+		name     string
+		goos     string
+		euid     int
+		args     []string
+		wantWarn bool
+	}{
+		{name: "root on linux", goos: "linux", euid: 0, wantWarn: true},
+		{name: "root with the flag", goos: "linux", euid: 0, args: []string{"--browser-no-sandbox"}},
+		{name: "non-root on linux", goos: "linux", euid: 1000},
+		{name: "root on darwin", goos: "darwin", euid: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			host := healthyHost()
+			host.goos = tt.goos
+			host.euid = tt.euid
+			code, stdout, _ := runDoctorTest(t, tt.args, host)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0: the sandbox WARN is not a failure", code)
+			}
+			if got := strings.Contains(stdout, wantWarn); got != tt.wantWarn {
+				t.Fatalf("stdout contains the root WARN = %v, want %v; stdout %q", got, tt.wantWarn, stdout)
 			}
 		})
 	}

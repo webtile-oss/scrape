@@ -52,6 +52,8 @@ type doctorHost struct {
 	goos       string
 	goarch     string
 	gomaxprocs int
+	// euid is the effective user ID of the process, as os.Geteuid reports it. Zero is root.
+	euid int
 	// getenv reads an environment variable, as os.Getenv does.
 	getenv func(string) string
 	// memoryLimit returns the current soft Go memory limit in bytes, as debug.SetMemoryLimit(-1) reports it. The doctor
@@ -91,6 +93,7 @@ func defaultDoctorHost() doctorHost {
 		goos:       runtime.GOOS,
 		goarch:     runtime.GOARCH,
 		gomaxprocs: runtime.GOMAXPROCS(0),
+		euid:       os.Geteuid(),
 		getenv:     os.Getenv,
 		memoryLimit: func() int64 {
 			return debug.SetMemoryLimit(-1)
@@ -249,6 +252,9 @@ func doctorChecks(cfg config.Config, host doctorHost) []checkResult {
 		checkSSRFGuard(host),
 		checkAllowPrivate(cfg),
 		checkEgress(cfg, host, daemonAns, daemonUp),
+	}
+	if root, ok := checkBrowserRoot(cfg, host); ok {
+		results = append(results, root)
 	}
 	daemonResult, mcpResult := checkDaemonAndMCP(daemonAns, daemonUp, host)
 	results = append(results, daemonResult)
@@ -410,6 +416,17 @@ func checkBrowserBinary(cfg config.Config, host doctorHost) checkResult {
 		detail += " (desktop browser; chrome-headless-shell uses less RAM)"
 	}
 	return checkResult{status: statusOK, label: label, detail: detail}
+}
+
+// checkBrowserRoot returns a WARN on Linux when the process runs as root and no-sandbox is not configured: Chromium refuses
+// to start as root without --no-sandbox, so every browser render would fail. It reports false on other systems and when the
+// sandbox is configured.
+func checkBrowserRoot(cfg config.Config, host doctorHost) (checkResult, bool) {
+	const label = "browser sandbox"
+	if host.goos != "linux" || host.euid != 0 || cfg.BrowserNoSandbox {
+		return checkResult{}, false
+	}
+	return checkResult{status: statusWarn, label: label, detail: "running as root: Chromium refuses to start as root without --browser-no-sandbox (set it only in an isolated container)"}, true
 }
 
 // queryBrowserVersion runs path with --version, waits at most browserVersionTimeout, and returns the first line of the
