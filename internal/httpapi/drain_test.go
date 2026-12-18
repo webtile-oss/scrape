@@ -117,3 +117,62 @@ func TestRefusedRequestIsAnsweredWhenBodyArrivesLate(t *testing.T) {
 		t.Fatalf("read after the response ended with %v, want io.EOF", readErr)
 	}
 }
+
+// TestExpectContinueRequestIsAnsweredAtOnce sends requests with Expect: 100-continue and keeps their bodies back, as a client
+// does until it reads 100 Continue. One is refused before its body is read, and one reaches a handler that neither reads
+// the body nor writes anything. Both must be answered at once with their final status, without 100 Continue and without
+// waiting for the body: a drain of such a body would invite the upload.
+func TestExpectContinueRequestIsAnsweredAtOnce(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	silent := Route{Path: "/x/silent", Method: http.MethodPost, Handler: func(http.ResponseWriter, *http.Request) {}}
+	handler := NewHandler(Config{Service: newFakeService(), ExtraRoutes: []Route{silent}})
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	tests := []struct {
+		name, path, contentType, connection, wantStatus string
+	}{
+		{name: "refused with close", path: "/v1/scrape", contentType: "text/plain", connection: "close", wantStatus: "HTTP/1.1 415 "},
+		{name: "refused with keep-alive", path: "/v1/scrape", contentType: "text/plain", connection: "keep-alive", wantStatus: "HTTP/1.1 415 "},
+		{name: "silent handler", path: "/x/silent", contentType: "application/json", connection: "keep-alive", wantStatus: "HTTP/1.1 200 "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			request := "POST " + tt.path + " HTTP/1.1\r\n" +
+				"Host: 127.0.0.1\r\n" +
+				"Content-Type: " + tt.contentType + "\r\n" +
+				"Expect: 100-continue\r\n" +
+				"Connection: " + tt.connection + "\r\n" +
+				"Content-Length: 4096\r\n\r\n"
+			start := time.Now()
+			if _, err := io.WriteString(conn, request); err != nil {
+				t.Fatalf("write request: %v", err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatalf("set deadline: %v", err)
+			}
+			status := make([]byte, len(tt.wantStatus))
+			if _, err := io.ReadFull(conn, status); err != nil {
+				t.Fatalf("read status line: %v", err)
+			}
+			elapsed := time.Since(start)
+			if string(status) != tt.wantStatus {
+				t.Fatalf("first status line = %q, want %q and no 100 Continue", status, tt.wantStatus)
+			}
+			if elapsed >= drainBodyTimeout {
+				t.Fatalf("answer took %v, want it before the %v drain window", elapsed, drainBodyTimeout)
+			}
+		})
+	}
+}

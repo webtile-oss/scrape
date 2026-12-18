@@ -30,8 +30,10 @@ var loopbackHosts = []string{"127.0.0.1", "::1", "localhost"}
 
 // drainUnreadBody reads what the handler left of the request body after the handler returns, so that net/http can close
 // the connection after the response without an unread body. The response is not flushed first: net/http completes it
-// after the drain. A body that reached end of file, such as one that the handler read, is not drained. A panic skips the
-// drain, because recoverPanics answers it.
+// after the drain. A body that reached end of file, such as one that the handler read, is not drained. A request with
+// Expect: 100-continue whose body was never read is not drained either: its client has not sent the body, and the first
+// read would make net/http send 100 Continue and invite the upload, so such a request is answered at once. A panic skips
+// the drain, because recoverPanics answers it.
 func drainUnreadBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
@@ -41,7 +43,7 @@ func drainUnreadBody(next http.Handler) http.Handler {
 		body := &eofTrackingBody{ReadCloser: r.Body}
 		r.Body = body
 		next.ServeHTTP(w, r)
-		if body.sawEOF {
+		if body.sawEOF || (!body.read && expectsContinue(r)) {
 			return
 		}
 		// A writer that cannot set the deadline keeps the default behavior of net/http, so the error is not needed. The
@@ -53,14 +55,21 @@ func drainUnreadBody(next http.Handler) http.Handler {
 	})
 }
 
-// eofTrackingBody is a request body that records whether a read reached end of file.
+// expectsContinue reports whether r carries Expect: 100-continue.
+func expectsContinue(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
+}
+
+// eofTrackingBody is a request body that records whether it was read and whether a read reached end of file.
 type eofTrackingBody struct {
 	io.ReadCloser
+	read   bool
 	sawEOF bool
 }
 
-// Read reads from the body and records end of file.
+// Read reads from the body and records the read and end of file.
 func (b *eofTrackingBody) Read(p []byte) (int, error) {
+	b.read = true
 	n, err := b.ReadCloser.Read(p)
 	if err == io.EOF {
 		b.sawEOF = true
