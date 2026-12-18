@@ -233,7 +233,7 @@ func executeMCP(ctx context.Context, args []string, getenv func(string) string, 
 	if settings.standalone {
 		return runStandaloneMCP(ctx, cfg, logger, notifier, stdin, stdout, stderr)
 	}
-	return runDaemonMCP(ctx, settings, cfg.Egress, explicitRuntimeFlags(fs), logger, notifier, stdin, stdout, stderr)
+	return runDaemonMCP(ctx, settings, cfg.Egress, explicitRuntimeFlags(fs), localBackendFor(ctx, cfg, logger), logger, notifier, stdin, stdout, stderr)
 }
 
 // newReleaseNotifier returns the notifier of this mcp process. The daily release check is on when the environment value
@@ -274,9 +274,10 @@ func runStandaloneMCP(ctx context.Context, cfg config.Config, logger *slog.Logge
 }
 
 // runDaemonMCP serves the tools through a client of the shared daemon. wantEgress is the resolved egress mode of this
-// process, and runtimeFlags are the shared runtime flags that were set explicitly.
-func runDaemonMCP(ctx context.Context, settings mcpSettings, wantEgress string, runtimeFlags []*flag.Flag, logger *slog.Logger, notifier *updatecheck.Notifier, stdin io.Reader, stdout, stderr io.Writer) int {
-	backend, err := connectDaemon(ctx, settings, wantEgress, runtimeFlags, logger)
+// process, runtimeFlags are the shared runtime flags that were set explicitly, and local starts the in-process operations
+// that serve the tools when the daemon's runtime directory is unusable.
+func runDaemonMCP(ctx context.Context, settings mcpSettings, wantEgress string, runtimeFlags []*flag.Flag, local localBackend, logger *slog.Logger, notifier *updatecheck.Notifier, stdin io.Reader, stdout, stderr io.Writer) int {
+	backend, err := connectDaemon(ctx, settings, wantEgress, runtimeFlags, local, logger)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "webtile-scrape: %v\n", err)
 		if ctx.Err() != nil {
@@ -284,6 +285,7 @@ func runDaemonMCP(ctx context.Context, settings mcpSettings, wantEgress string, 
 		}
 		return exitFailure
 	}
+	defer closeBackend(backend)
 	return serveMCP(ctx, backend, logger, notifier, stdin, stdout, stderr)
 }
 
@@ -320,7 +322,7 @@ func flagNames(flags []*flag.Flag) string {
 // connectDaemon returns the backend of the daemon that settings name. A loopback listen address may be auto-started:
 // EnsureRunning starts the daemon when none answers, and a later call that finds it unreachable starts it again. A
 // non-loopback address is never auto-started, so its daemon must already answer, and the connection carries the auth token.
-func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtimeFlags []*flag.Flag, logger *slog.Logger) (mcpserver.Backend, error) {
+func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtimeFlags []*flag.Flag, local localBackend, logger *slog.Logger) (mcpserver.Backend, error) {
 	loopback, err := daemon.IsLoopback(s.listen)
 	if err != nil {
 		return nil, err
@@ -328,6 +330,15 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 	if !loopback {
 		return connectRemoteDaemon(ctx, s, wantEgress, logger)
 	}
+	shared, err := connectLocalDaemon(ctx, s, wantEgress, runtimeFlags, logger)
+	if err != nil {
+		return nil, err
+	}
+	return newFallbackBackend(shared, local, logger), nil
+}
+
+// connectLocalDaemon returns the backend of the daemon on this host's Unix socket or loopback address.
+func connectLocalDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtimeFlags []*flag.Flag, logger *slog.Logger) (mcpserver.Backend, error) {
 	opts := daemon.EnsureOptions{
 		SocketPath: s.socketPath(),
 		ListenAddr: s.listen,
@@ -361,7 +372,7 @@ func connectDaemon(ctx context.Context, s mcpSettings, wantEgress string, runtim
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		logger.Warn("serving MCP without the daemon; tool calls retry and report the error", "error", err)
+		logger.Warn("serving MCP without the daemon; tool calls retry it and serve in this process when its runtime directory is unusable", "error", err)
 		first = nil
 	}
 	return newDaemonBackend(first, func(ctx context.Context) (*client.Client, error) {
