@@ -3,10 +3,12 @@ package httpapi
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"io"
 	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/webtile-oss/scrape/internal/rcerr"
 )
@@ -14,8 +16,56 @@ import (
 // forbiddenHostCode is the code of a refused Host header. It is an HTTP-layer code with no rcerr constant.
 const forbiddenHostCode = "FORBIDDEN_HOST"
 
+// drainBodyBytes bounds how much of an unread request body is read after the handler returns.
+const drainBodyBytes = 1 << 20
+
+// drainBodyTimeout bounds the drain's read of the body. It is short, so a client that declares a body and never sends
+// it does not hold the connection. A body still arriving after it, or one larger than drainBodyBytes, can still end in
+// a reset, which is the limit of this drain.
+const drainBodyTimeout = 250 * time.Millisecond
+
 // loopbackHosts are the Host names that every TCP listener accepts when CheckHost is set.
 var loopbackHosts = []string{"127.0.0.1", "::1", "localhost"}
+
+// drainUnreadBody reads what the handler left of the request body after the handler returns, so that net/http can close
+// the connection after the response without an unread body. The response is not flushed first: net/http completes it
+// after the drain. A body that reached end of file, such as one that the handler read, is not drained. A panic skips the
+// drain, because recoverPanics answers it.
+func drainUnreadBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body := &eofTrackingBody{ReadCloser: r.Body}
+		r.Body = body
+		next.ServeHTTP(w, r)
+		if body.sawEOF {
+			return
+		}
+		// A writer that cannot set the deadline keeps the default behavior of net/http, so the error is not needed. The
+		// deadline is not cleared afterwards: net/http's own drain of the body, after a Connection: close answer, then fails
+		// at once instead of waiting with the deadline that closeUnreadBody set. net/http sets the deadline of the next
+		// request itself.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(drainBodyTimeout))
+		_, _ = io.CopyN(io.Discard, body, drainBodyBytes)
+	})
+}
+
+// eofTrackingBody is a request body that records whether a read reached end of file.
+type eofTrackingBody struct {
+	io.ReadCloser
+	sawEOF bool
+}
+
+// Read reads from the body and records end of file.
+func (b *eofTrackingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.sawEOF = true
+	}
+	return n, err
+}
 
 // recoverPanics answers a panic of the wrapped handler with INTERNAL_ERROR and logs the panic value with its stack.
 func (h *handler) recoverPanics(next http.Handler) http.Handler {

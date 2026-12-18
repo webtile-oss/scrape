@@ -68,8 +68,8 @@ type Config struct {
 	Shutdown func()
 }
 
-// NewHandler returns the HTTP handler for cfg. The middleware runs in this order: panic recovery, the Host check when
-// CheckHost is set, the Bearer check when RequireAuth is set, and then the routes. The handler never sends CORS
+// NewHandler returns the HTTP handler for cfg. The middleware runs in this order: panic recovery, the drain of an unread
+// request body, the Host check when CheckHost is set, the Bearer check when RequireAuth is set, and then the routes. The handler never sends CORS
 // headers.
 func NewHandler(cfg Config) http.Handler {
 	h := &handler{svc: cfg.Service, mcp: cfg.MCP, logger: cfg.Logger}
@@ -91,7 +91,7 @@ func NewHandler(cfg Config) http.Handler {
 	if cfg.CheckHost {
 		next = h.checkHost(allowedHosts(cfg.AllowedHosts), next)
 	}
-	return h.recoverPanics(next)
+	return h.recoverPanics(drainUnreadBody(next))
 }
 
 // coreRoutes returns the platform endpoints owned by every daemon instance (/health/liveness, /health/readiness, /metrics).
