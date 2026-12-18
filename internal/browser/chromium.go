@@ -413,8 +413,9 @@ func prepareBrowserDirs(profileDir string, getenv func(string) string) ([]string
 	return env, nil
 }
 
-// dirWritable reports whether dir is an existing directory that the process can write to. It creates and removes a probe
-// file in dir. An empty dir is not writable.
+// dirWritable reports whether dir is an existing directory that the process can write to. It asks the system and writes
+// nothing, so a launch never leaves a file in the user's directory, even when it is cancelled or the process dies, and a
+// symbolic link in dir leads nowhere. An empty dir is not writable.
 func dirWritable(dir string) bool {
 	if dir == "" {
 		return false
@@ -423,14 +424,7 @@ func dirWritable(dir string) bool {
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	probe, err := os.CreateTemp(dir, ".webtile-probe-*")
-	if err != nil {
-		return false
-	}
-	name := probe.Name()
-	_ = probe.Close()
-	_ = os.Remove(name)
-	return true
+	return dirAccessWritable(dir)
 }
 
 // browserEnvOptions returns the allocator options that scrub WEBTILE_* variables from Chromium's environment and,

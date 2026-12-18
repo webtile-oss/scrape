@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestPrepareBrowserDirs checks which XDG variables the browser child gets. A writable inherited directory is kept, an unset
@@ -112,5 +113,35 @@ func TestWithEnvEntriesReplacesSameName(t *testing.T) {
 	want := []string{"PATH=/bin", "HOME=/nonexistent", "XDG_CACHE_HOME=/profile/cache"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("withEnvEntries() = %q, want %q", got, want)
+	}
+}
+
+// TestDirWritableWritesNothing checks that the probe leaves the inherited directory as it was: no entry, and no change to
+// its modification time, which any created and removed probe file would bump. A launch that is cancelled or killed can
+// then never leave a file behind in the user's directory.
+func TestDirWritableWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	past := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(dir, past, past); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if !dirWritable(dir) {
+		t.Fatalf("dirWritable(%q) = false, want true", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the probe left %d entries in the directory", len(entries))
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("directory modification time = %v, want %v: the probe wrote into the directory", info.ModTime(), past)
 	}
 }
