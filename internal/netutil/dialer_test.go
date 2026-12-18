@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -575,5 +576,32 @@ func TestPinnedDialerRejectsInvalidNumericHostsWithoutLookup(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestPinnedDialerAlwaysRefusesCloudMetadata checks that a cloud metadata endpoint is refused with SSRF_BLOCKED and never
+// dialed, also when private targets are allowed, both for an address literal and for a name that resolves to it.
+func TestPinnedDialerAlwaysRefusesCloudMetadata(t *testing.T) {
+	t.Parallel()
+
+	for _, addr := range []string{"169.254.169.254", "169.254.170.2", "fd00:ec2::254", "100.100.100.200", "::ffff:169.254.169.254"} {
+		t.Run(addr, func(t *testing.T) {
+			t.Parallel()
+
+			ip := netip.MustParseAddr(addr)
+			base := &fakeDialer{}
+			d := NewPinnedDialer(&fakeResolver{addrs: []netip.Addr{ip}}, base, true)
+			_, err := d.DialContext(context.Background(), "tcp", net.JoinHostPort(addr, "80"))
+			code, ok := rcerr.CodeOf(err)
+			if !ok || code != rcerr.CodeSSRFBlocked {
+				t.Fatalf("DialContext(%s) error = %v, want SSRF_BLOCKED", addr, err)
+			}
+			if !strings.Contains(err.Error(), "cloud metadata endpoint and is always blocked") {
+				t.Fatalf("DialContext(%s) error = %v, want the metadata message", addr, err)
+			}
+			if len(base.dialed) != 0 {
+				t.Fatalf("DialContext(%s) dialed %v, want no dial", addr, base.dialed)
+			}
+		})
 	}
 }

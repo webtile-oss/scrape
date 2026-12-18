@@ -2,6 +2,7 @@ package netutil
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,21 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("ff00::/8"),
+}
+
+// metadataAddrs lists the cloud metadata endpoints of AWS, the AWS container task role, Alibaba Cloud and Azure's IPv6 service
+// address. IsMetadataIP refuses them even when private targets are allowed, because a credential endpoint is never a page to
+// scrape.
+var metadataAddrs = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"),
+	netip.MustParseAddr("169.254.170.2"),
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("100.100.100.200"),
+}
+
+// IsMetadataIP reports whether a is a cloud metadata endpoint. An IPv4-mapped IPv6 address is unmapped before the check.
+func IsMetadataIP(a netip.Addr) bool {
+	return slices.Contains(metadataAddrs, a.Unmap().WithZone(""))
 }
 
 // IsBlockedHostname reports whether host is rejected before any DNS lookup.

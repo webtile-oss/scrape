@@ -77,6 +77,11 @@ func (d *PinnedDialer) DialContext(ctx context.Context, network, addr string) (n
 		return nil, rcerr.New(rcerr.CodeFetchFailed, "host has no addresses")
 	}
 
+	for _, ip := range ips {
+		if IsMetadataIP(ip) {
+			return nil, rcerr.New(rcerr.CodeSSRFBlocked, "address "+ip.String()+" is a cloud metadata endpoint and is always blocked")
+		}
+	}
 	if !d.AllowPrivate {
 		for _, ip := range ips {
 			if IsBlockedIP(ip) {
