@@ -61,6 +61,7 @@ func TestParseChromeMajor(t *testing.T) {
 		{product: "HeadlessChrome/131.0.6778.85", want: 131},
 		{product: "Chrome/142.0.7444.59", want: 142},
 		{product: "Chromium/120", want: 120},
+		{product: "Edg/159.0.4402.55", want: 159},
 		{product: "garbage", wantErr: true},
 		{product: "", wantErr: true},
 		{product: "Firefox/120.0", wantErr: true},

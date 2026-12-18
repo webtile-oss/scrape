@@ -68,14 +68,14 @@ func chromiumFlags(profileDir, proxyAddr string, noSandbox bool) []chromiumFlag 
 }
 
 // parseChromeMajor returns the major version of a Browser.getVersion product such as
-// "HeadlessChrome/131.0.6778.85" or "Chrome/142.0.7444.59".
+// "HeadlessChrome/131.0.6778.85", "Chrome/142.0.7444.59", or "Edg/159.0.4402.55" for Microsoft Edge.
 func parseChromeMajor(product string) (int, error) {
 	name, version, ok := strings.Cut(product, "/")
 	if !ok {
 		return 0, fmt.Errorf("parse browser product %q: missing version", product)
 	}
 	switch name {
-	case "HeadlessChrome", "Chrome", "Chromium":
+	case "HeadlessChrome", "Chrome", "Chromium", "Edg":
 	default:
 		return 0, fmt.Errorf("parse browser product %q: unknown product %q", product, name)
 	}
