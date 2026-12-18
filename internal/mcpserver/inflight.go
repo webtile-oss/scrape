@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // stdinDrainTimeout bounds how long RunStdio waits, once the input has ended, for the requests that it read to be answered
@@ -134,39 +137,94 @@ func idKey(raw json.RawMessage) (string, bool) {
 	return string(canonical), true
 }
 
-// requestReader passes the input through and records the requests it carries in pending. When the input ends, it waits for
-// the pending requests to be answered, up to stdinDrainTimeout, before it reports the end.
+// readChunkBytes is the largest read from the input at a time.
+const readChunkBytes = 32 << 10
+
+// errLineTooLarge ends the input when one line is longer than the SDK accepts in one frame. It has the text of the SDK's
+// own error for that case, so the session fails as it did before lines were checked here.
+var errLineTooLarge = errors.New("inbound JSON-RPC frame exceeded the configured maximum line length")
+
+// requestReader reads the input one line at a time. It passes a line to the SDK when the SDK can take it, records the
+// requests of that line in pending, and answers any other line through frames without passing it on. When the input
+// ends, it waits for the pending requests to be answered, up to stdinDrainTimeout, before it reports the end.
 type requestReader struct {
 	ctx     context.Context
 	in      io.Reader
 	pending *pendingRequests
+	frames  *responseWriter
 	partial []byte // the start of a line that has not ended yet
+	ready   []byte // the accepted lines that the SDK has not read yet
+	readErr error  // the error that ends the input, reported once ready is empty
 }
 
-// Read reads from the input and records every complete line. A partial line is recorded at the end of the input.
+// Read returns accepted lines. Once the input has ended and every accepted line is read, it waits for the pending requests
+// and reports the end.
 func (r *requestReader) Read(p []byte) (int, error) {
-	n, err := r.in.Read(p)
-	r.partial = append(r.partial, p[:n]...)
+	for len(r.ready) == 0 && r.readErr == nil {
+		r.fill()
+	}
+	if len(r.ready) > 0 {
+		n := copy(p, r.ready)
+		r.ready = r.ready[n:]
+		return n, nil
+	}
+	r.pending.wait(r.ctx, stdinDrainTimeout)
+	return 0, r.readErr
+}
+
+// fill reads one chunk of input and sorts the complete lines in it. It sets readErr when the input ends or a line is
+// longer than errLineTooLarge allows.
+func (r *requestReader) fill() {
+	var chunk [readChunkBytes]byte
+	n, err := r.in.Read(chunk[:])
+	r.partial = append(r.partial, chunk[:n]...)
 	for {
 		end := bytes.IndexByte(r.partial, '\n')
 		if end < 0 {
 			break
 		}
-		r.pending.observeRead(r.partial[:end])
+		if end > mcp.DefaultMaxLineLength {
+			r.readErr = errLineTooLarge
+			r.partial = nil
+			return
+		}
+		r.accept(r.partial[:end])
 		r.partial = r.partial[end+1:]
+	}
+	if len(r.partial) > mcp.DefaultMaxLineLength {
+		r.readErr = errLineTooLarge
+		r.partial = nil
+		return
 	}
 	if err != nil {
 		if len(r.partial) > 0 {
-			r.pending.observeRead(r.partial)
+			r.accept(r.partial)
 			r.partial = nil
 		}
-		r.pending.wait(r.ctx, stdinDrainTimeout)
+		r.readErr = err
 	}
-	return n, err
 }
 
-// responseWriter passes the output through and removes from pending the requests that each written frame answers.
+// accept handles one line of input. An empty line is skipped, and a line that the SDK cannot take is answered through
+// frames. Any other line is recorded as pending and queued for the SDK.
+func (r *requestReader) accept(line []byte) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return
+	}
+	if frame := lineRejection(line); frame != nil {
+		r.frames.reject(frame)
+		return
+	}
+	r.pending.observeRead(line)
+	r.ready = append(r.ready, line...)
+	r.ready = append(r.ready, '\n')
+}
+
+// responseWriter passes the output through and removes from pending the requests that each written frame answers. Its
+// lock keeps each frame whole when the SDK and the line checks write at the same time.
 type responseWriter struct {
+	mu      sync.Mutex
 	out     io.Writer
 	pending *pendingRequests
 }
@@ -174,9 +232,21 @@ type responseWriter struct {
 // Write writes p and then removes the requests that the frames in p answer. A response is recorded only after it is
 // written, so that the end of input never overtakes a response that is still being written.
 func (w *responseWriter) Write(p []byte) (int, error) {
-	n, err := w.out.Write(p)
+	n, err := w.write(p)
 	for _, frame := range bytes.Split(p, []byte{'\n'}) {
 		w.pending.observeWrite(frame)
 	}
 	return n, err
+}
+
+// reject writes one error response frame. It does not change pending, because the request it answers was never recorded.
+func (w *responseWriter) reject(frame []byte) {
+	_, _ = w.write(frame)
+}
+
+// write writes p to the output while it holds the lock.
+func (w *responseWriter) write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
 }
