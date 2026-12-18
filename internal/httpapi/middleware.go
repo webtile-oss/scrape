@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -95,8 +96,30 @@ func (h *handler) checkHost(allowed map[string]bool, next http.Handler) http.Han
 			h.refuseUnread(w, r, http.StatusForbidden, forbiddenHostCode, "host is not allowed on this listener")
 			return
 		}
+		// A browser page on another origin sends Origin. Requests without one (CLI and agent clients) are not affected.
+		if origin := r.Header.Get("Origin"); origin != "" && !originAllowed(origin, allowed) {
+			h.refuseUnread(w, r, http.StatusForbidden, forbiddenHostCode, "origin is not allowed on this listener")
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// originAllowed reports whether origin is an http or https origin, with no user information, path, query or fragment, whose
+// host is in allowed. The port is ignored, as for Host.
+func originAllowed(origin string, allowed map[string]bool) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	name, ok := hostName(u.Host)
+	return ok && allowed[name]
 }
 
 // requireBearer refuses with UNAUTHORIZED a request that does not carry the Bearer token. GET /health/liveness is
