@@ -51,21 +51,21 @@ func newFallbackBackend(shared mcpserver.Backend, local localBackend, logger *sl
 
 // Scrape runs req on the in-process operations once they are started, and otherwise on the daemon.
 func (b *fallbackBackend) Scrape(ctx context.Context, req pipeline.Request) (*pipeline.Result, error) {
-	return callFallback(ctx, b, func(backend mcpserver.Backend) (*pipeline.Result, error) {
+	return callFallback(b, func(backend mcpserver.Backend) (*pipeline.Result, error) {
 		return backend.Scrape(ctx, req)
 	})
 }
 
 // Batch runs req on the in-process operations once they are started, and otherwise on the daemon.
 func (b *fallbackBackend) Batch(ctx context.Context, req service.BatchRequest) (*service.BatchResult, error) {
-	return callFallback(ctx, b, func(backend mcpserver.Backend) (*service.BatchResult, error) {
+	return callFallback(b, func(backend mcpserver.Backend) (*service.BatchResult, error) {
 		return backend.Batch(ctx, req)
 	})
 }
 
 // Map runs req on the in-process operations once they are started, and otherwise on the daemon.
 func (b *fallbackBackend) Map(ctx context.Context, req mapcrawl.Request) (*mapcrawl.Result, error) {
-	return callFallback(ctx, b, func(backend mcpserver.Backend) (*mapcrawl.Result, error) {
+	return callFallback(b, func(backend mcpserver.Backend) (*mapcrawl.Result, error) {
 		return backend.Map(ctx, req)
 	})
 }
@@ -107,7 +107,7 @@ func (b *fallbackBackend) startLocal(cause error) (mcpserver.Backend, error) {
 
 // callFallback runs call on the in-process operations once they are started, and otherwise on the daemon. A daemon call that
 // fails with a RuntimeDirError starts the in-process operations and runs call on them.
-func callFallback[T any](ctx context.Context, b *fallbackBackend, call func(mcpserver.Backend) (T, error)) (T, error) {
+func callFallback[T any](b *fallbackBackend, call func(mcpserver.Backend) (T, error)) (T, error) {
 	if local := b.current(); local != nil {
 		return call(local)
 	}

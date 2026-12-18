@@ -21,7 +21,7 @@ func TestRefusedRequestIsAnsweredBeforeClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server := &http.Server{Handler: NewHandler(Config{Service: newFakeService()})}
+	server := &http.Server{Handler: NewHandler(Config{Service: newFakeService()}), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 
@@ -72,7 +72,7 @@ func TestRefusedRequestIsAnsweredWhenBodyArrivesLate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	server := &http.Server{Handler: NewHandler(Config{Service: newFakeService()})}
+	server := &http.Server{Handler: NewHandler(Config{Service: newFakeService()}), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 

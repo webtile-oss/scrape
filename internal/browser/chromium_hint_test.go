@@ -10,6 +10,9 @@ import (
 func TestStartFailureMessage(t *testing.T) {
 	t.Parallel()
 
+	// rootRefusal is the line that Chromium prints when it refuses to run as root without --no-sandbox.
+	rootRefusal := "[117:117] Running as root without --no-sandbox is not supported."
+
 	const sandboxHint = "Chromium's sandbox cannot start here (root user or container); when the host is already isolated, " +
 		"--browser-no-sandbox or WEBTILE_SCRAPE_BROWSER_NO_SANDBOX=1 starts it"
 	tests := []struct {
@@ -19,7 +22,7 @@ func TestStartFailureMessage(t *testing.T) {
 	}{
 		{
 			name:  "root without no-sandbox",
-			cause: errors.New("chrome failed to start:\n[117:117] Running as root without --no-sandbox is not supported."),
+			cause: errors.New("chrome failed to start:\n" + rootRefusal),
 			want:  sandboxHint,
 		},
 		{

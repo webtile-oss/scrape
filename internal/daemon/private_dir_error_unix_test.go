@@ -19,7 +19,7 @@ func TestEnsurePrivateDirRefusesSharedDirectoryWithAdvice(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.Chmod(dir, 0o777); err != nil {
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // G302: the test makes a shared directory on purpose.
 		t.Fatalf("chmod: %v", err)
 	}
 	err := ensurePrivateDir(dir)
