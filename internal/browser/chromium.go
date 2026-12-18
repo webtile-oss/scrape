@@ -259,7 +259,7 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		pgid = processGroupOf(rootCtx)
 		trackBrowserProcess(pgid)
 		if err != nil {
-			return fail(pgid, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "start browser", err))
+			return fail(pgid, rcerr.Wrap(rcerr.CodeBrowserUnavailable, startFailureMessage(bin, err), err))
 		}
 	case <-ctx.Done():
 		return fail(0, rcerr.Wrap(rcerr.CodeBrowserUnavailable, "start browser", ctx.Err()))
@@ -298,6 +298,26 @@ func (p *Pool) launchChromium(ctx context.Context) (browserSession, error) {
 		unlockProfile:     unlockProfile,
 		remove:            p.removeProfile,
 	}, nil
+}
+
+// sandboxRefusals are the launch errors that Chromium prints when its sandbox cannot start, as for root or in a container.
+var sandboxRefusals = []string{
+	"Running as root without --no-sandbox",
+	"No usable sandbox",
+	"Failed to move to new namespace",
+	"setuid sandbox",
+}
+
+// startFailureMessage says what to do about a browser that failed to start: the sandbox hint when the launch error names
+// the sandbox, and otherwise the binary that is installed and the doctor command.
+func startFailureMessage(bin string, cause error) string {
+	for _, marker := range sandboxRefusals {
+		if strings.Contains(cause.Error(), marker) {
+			return "Chromium's sandbox cannot start here (root user or container); when the host is already isolated, " +
+				"--browser-no-sandbox or WEBTILE_SCRAPE_BROWSER_NO_SANDBOX=1 starts it"
+		}
+	}
+	return bin + " is installed but failed to start; run webtile-scrape doctor"
 }
 
 // processGroupOf returns the process group of the browser of rootCtx, which is the process ID of the browser's
