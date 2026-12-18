@@ -39,8 +39,10 @@ var loopbackAddr = netip.MustParseAddr("127.0.0.1")
 // maximum number of concurrent renders.
 type fakeRenderer struct {
 	available error
-	running   bool
-	latency   time.Duration
+	// startErr is returned by Start. Nil means the browser starts.
+	startErr error
+	running  bool
+	latency  time.Duration
 	// render produces the render output. Nil returns articlePage with status 200.
 	render func(ctx context.Context, req RenderRequest) (*RenderResult, error)
 
@@ -89,6 +91,11 @@ func (f *fakeRenderer) Render(ctx context.Context, req RenderRequest) (*RenderRe
 // Available returns the configured availability error.
 func (f *fakeRenderer) Available() error {
 	return f.available
+}
+
+// Start returns the configured start error. It does not load a page, so it does not count as a render.
+func (f *fakeRenderer) Start(context.Context) error {
+	return f.startErr
 }
 
 // Running returns the configured running state.

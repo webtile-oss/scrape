@@ -182,6 +182,15 @@ func (p *Pipeline) escalateSlot(ctx context.Context, slot *scheduler.Slot, j job
 		tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but no Chromium binary found", reason)
 		return tier1, nil
 	}
+	// The browser starts while the Tier 1 body is still held, so a launch failure can still return the Tier 1 page. The body is
+	// released as soon as the start succeeds, before the browser slot is waited for and before the render.
+	if err := p.startRenderer(ctx); err != nil {
+		if code, _ := rcerr.CodeOf(err); code == rcerr.CodeBrowserUnavailable {
+			tier1.warning = fmt.Sprintf("browser escalation recommended (%s) but the browser failed to start: %s", reason, firstLine(err.Error()))
+			return tier1, nil
+		}
+		return page{}, err
+	}
 	resp.Release()
 	resp.Body = nil
 	tier1.body = nil
@@ -193,6 +202,22 @@ func (p *Pipeline) escalateSlot(ctx context.Context, slot *scheduler.Slot, j job
 		return page{}, err
 	}
 	return renderedPage(j, rr, reason)
+}
+
+// startRenderer starts the browser of the renderer in advance when the renderer is a Starter. Otherwise it returns nil, and
+// Render starts the browser itself.
+func (p *Pipeline) startRenderer(ctx context.Context) error {
+	starter, ok := p.renderer.(Starter)
+	if !ok {
+		return nil
+	}
+	return starter.Start(ctx)
+}
+
+// firstLine returns the text of s up to its first line break.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
 }
 
 // browserOnly renders the page in the browser for a request whose options require it, then finishes it. The browser

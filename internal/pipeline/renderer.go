@@ -24,6 +24,13 @@ type Renderer interface {
 	Running() bool
 }
 
+// Starter is an optional interface of a Renderer. Start makes sure a browser process is running, launching one when none is
+// up, without loading a page. Escalation calls it before it releases the Tier 1 body, so that a launch failure can still
+// return the Tier 1 page. A Renderer without this method is started by Render alone.
+type Starter interface {
+	Start(ctx context.Context) error
+}
+
 // HeaderChecker is an optional interface of a Renderer. CheckHeaders returns the error that Render would return for
 // rawURL and headers before it uses a browser, so that a request which must use the browser is refused before any
 // fetch. A Renderer without this method is not checked.

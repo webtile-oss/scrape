@@ -40,6 +40,23 @@ func TestScrapeEscalation(t *testing.T) {
 			wantEngine: "http",
 		},
 		{
+			name:        "spa shell whose browser fails to start returns tier 1 with a warning",
+			path:        "/spa",
+			renderer:    &fakeRenderer{startErr: rcerr.New(rcerr.CodeBrowserUnavailable, "launch browser: start browser: chrome failed to start:\nRunning as root without --no-sandbox")},
+			wantEngine:  "http",
+			wantRenders: 0,
+			wantWarning: "browser escalation recommended (spa_shell) but the browser failed to start: BROWSER_UNAVAILABLE: launch browser: start browser: chrome failed to start:",
+		},
+		{
+			name: "spa shell whose browser starts but whose render fails keeps the error",
+			path: "/spa",
+			renderer: &fakeRenderer{render: func(context.Context, RenderRequest) (*RenderResult, error) {
+				return nil, rcerr.New(rcerr.CodeFetchFailed, "navigation failed")
+			}},
+			wantCode:    rcerr.CodeFetchFailed,
+			wantRenders: 1,
+		},
+		{
 			name:          "spa shell escalates to the browser",
 			path:          "/spa",
 			renderer:      &fakeRenderer{},

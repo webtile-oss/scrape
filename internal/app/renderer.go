@@ -10,6 +10,7 @@ import (
 // browserPool is the part of *browser.Pool that the renderer adapter delegates to.
 type browserPool interface {
 	Render(ctx context.Context, req browser.RenderRequest) (*browser.RenderResult, error)
+	Start(ctx context.Context) error
 	Available() error
 	Running() bool
 }
@@ -51,6 +52,11 @@ func (r *poolRenderer) Render(ctx context.Context, req pipeline.RenderRequest) (
 // CheckHeaders returns the error that the browser refuses rawURL and headers with, before any render. It performs no I/O.
 func (r *poolRenderer) CheckHeaders(rawURL string, headers map[string]string) error {
 	return browser.CheckHeaders(rawURL, headers)
+}
+
+// Start makes sure the pool has a browser process running.
+func (r *poolRenderer) Start(ctx context.Context) error {
+	return r.pool.Start(ctx)
 }
 
 // Available reports whether the pool can launch a browser.

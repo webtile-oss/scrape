@@ -227,6 +227,16 @@ func (p *Pool) Running() bool {
 	return p.sess != nil
 }
 
+// Start makes sure a browser is running, launching one when none is up, without loading a page. It uses the launch that
+// Render would make, so a later render reuses the browser. It returns BROWSER_UNAVAILABLE when the launch fails.
+func (p *Pool) Start(ctx context.Context) error {
+	if _, err := p.acquire(ctx); err != nil {
+		return err
+	}
+	p.release()
+	return nil
+}
+
 // Render loads req in a fresh tab of the shared browser, launching the browser when none is up. The whole call
 // is bounded by req.Timeout. A URL whose scheme is not http or https is refused with INVALID_URL before any browser
 // is launched.

@@ -28,6 +28,10 @@ func (f *fakeBrowserPool) Render(_ context.Context, req browser.RenderRequest) (
 	return f.result, f.err
 }
 
+func (f *fakeBrowserPool) Start(context.Context) error {
+	return nil
+}
+
 func (f *fakeBrowserPool) Available() error {
 	return f.avail
 }
