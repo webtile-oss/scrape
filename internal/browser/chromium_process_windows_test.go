@@ -4,7 +4,10 @@ package browser
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -43,5 +46,32 @@ func TestSweepStaleProfileDirsWindows(t *testing.T) {
 	}
 	if _, err := os.Stat(foreignDir); err != nil {
 		t.Fatalf("foreign profile dir was unexpectedly removed: %v", err)
+	}
+}
+
+// TestIsolateBrowserProcessKeepsInheritedHandles checks that the browser launch keeps the handles that chromedp set
+// for the DevTools pipes and still hides the console window.
+func TestIsolateBrowserProcessKeepsInheritedHandles(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
+
+	handle := syscall.Handle(w.Fd())
+	cmd := exec.Command("chrome.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{handle}}
+
+	isolateBrowserProcess(cmd)
+
+	if cmd.SysProcAttr == nil {
+		t.Fatal("isolateBrowserProcess left SysProcAttr nil")
+	}
+	if !cmd.SysProcAttr.HideWindow {
+		t.Fatal("isolateBrowserProcess did not set HideWindow")
+	}
+	if !slices.Contains(cmd.SysProcAttr.AdditionalInheritedHandles, handle) {
+		t.Fatalf("AdditionalInheritedHandles = %v, want it to keep %v", cmd.SysProcAttr.AdditionalInheritedHandles, handle)
 	}
 }

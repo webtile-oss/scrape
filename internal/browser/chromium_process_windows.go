@@ -32,9 +32,14 @@ var (
 )
 
 // isolateBrowserProcess hides the Chromium console window on Windows. Job-object assignment runs as soon as the
-// process ID is known in trackBrowserProcess.
+// process ID is known in trackBrowserProcess. The attributes that chromedp already set stay: in pipe mode they carry
+// AdditionalInheritedHandles for --remote-debugging-io-pipes, and replacing them starts Chromium without its DevTools
+// pipe handles, so the browser never answers.
 func isolateBrowserProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
 }
 
 // trackBrowserProcess attaches pgid and any already-spawned descendants to a Win32 Job Object configured with
