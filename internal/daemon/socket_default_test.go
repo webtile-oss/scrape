@@ -122,11 +122,6 @@ func TestDefaultSocketPathStaysWithinTheSystemLimit(t *testing.T) {
 			want: "/home/me/.cache/webtile/scrape/run/daemon.sock",
 		},
 		{
-			name: "Linux falls back to /run/user/<uid> when XDG_RUNTIME_DIR is too long",
-			env:  fakeSocketEnv("linux", map[string]string{"XDG_RUNTIME_DIR": "/" + strings.Repeat("x", 100)}, "/home/me/.cache", "/run/user/501"),
-			want: "/run/user/501/webtile/scrape/daemon.sock",
-		},
-		{
 			name: "Darwin never probes /run/user",
 			env:  fakeSocketEnv("darwin", nil, okCache, "/run/user/501"),
 			want: okCache + "/webtile/scrape/run/daemon.sock",
@@ -167,6 +162,24 @@ func TestDefaultSocketPathStaysWithinTheSystemLimit(t *testing.T) {
 		other := fakeSocketEnv("darwin", nil, longCache+"2")
 		if defaultSocketPath(other) == got {
 			t.Fatal("two different cache directories share one fallback directory")
+		}
+	})
+
+	t.Run("a too long XDG_RUNTIME_DIR never falls back to /run/user/<uid>", func(t *testing.T) {
+		t.Parallel()
+		longRuntime := "/" + strings.Repeat("x", 100)
+		env := fakeSocketEnv("linux", map[string]string{"XDG_RUNTIME_DIR": longRuntime}, "/home/me/.cache", "/run/user/501")
+		got := defaultSocketPath(env)
+		wantPrefix := "/var/folders/ab/cdefgh1234/T/wts-"
+		if !strings.HasPrefix(got, wantPrefix) || !strings.HasSuffix(got, "/daemon.sock") {
+			t.Fatalf("defaultSocketPath() = %q, want a path under %s<hash>/daemon.sock", got, wantPrefix)
+		}
+		if again := defaultSocketPath(env); again != got {
+			t.Fatalf("the fallback path is not stable: %q then %q", got, again)
+		}
+		other := fakeSocketEnv("linux", map[string]string{"XDG_RUNTIME_DIR": longRuntime + "y"}, "/home/me/.cache", "/run/user/501")
+		if defaultSocketPath(other) == got {
+			t.Fatal("two different XDG_RUNTIME_DIR values share one fallback directory")
 		}
 	})
 

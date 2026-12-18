@@ -95,14 +95,18 @@ func isPrivateDir(dir string) bool {
 // DefaultSocketPath returns the Unix socket path that the daemon and its clients use when none is configured. It is
 // the first of these that fits the longest socket path of the system (see MaxSocketPath):
 //
-//  1. $XDG_RUNTIME_DIR/webtile/scrape/daemon.sock;
-//  2. on Linux, /run/user/<uid>/webtile/scrape/daemon.sock when that directory is private to the user, so a process that
-//     lost XDG_RUNTIME_DIR (a harness that scrubs the environment of an MCP server) still reaches the same daemon;
-//  3. <user cache dir>/webtile/scrape/run/daemon.sock;
-//  4. <temporary dir>/wts-<hash>/daemon.sock, where hash identifies the user and the cache directory, a short directory
-//     that the daemon creates with mode 0700 and refuses when someone else owns it.
+//  1. $XDG_RUNTIME_DIR/webtile/scrape/daemon.sock, when XDG_RUNTIME_DIR is set;
+//  2. only when XDG_RUNTIME_DIR is unset, on Linux, /run/user/<uid>/webtile/scrape/daemon.sock when that directory is
+//     private to the user, so a process that lost XDG_RUNTIME_DIR (a harness that scrubs the environment of an MCP server)
+//     still reaches the same daemon;
+//  3. only when XDG_RUNTIME_DIR is unset, <user cache dir>/webtile/scrape/run/daemon.sock;
+//  4. <temporary dir>/wts-<hash>/daemon.sock, a short directory that the daemon creates with mode 0700 and refuses when
+//     someone else owns it. The hash identifies the user and the runtime directory when XDG_RUNTIME_DIR is set, and the
+//     user and the cache directory when it is not.
 //
-// It returns "" on Windows, where only TCP is served, and when no path fits.
+// A set XDG_RUNTIME_DIR that is too long never falls back to another runtime directory, such as /run/user/<uid>: a process
+// with that variable must not reach the daemon of the real user's session. It returns "" on Windows, where only TCP is
+// served, and when no path fits.
 func DefaultSocketPath() string {
 	return defaultSocketPath(realSocketEnv())
 }
@@ -121,6 +125,7 @@ func defaultSocketPath(env socketEnv) string {
 		if path := brand.DirPath(dir, socketFileName); fits(path) {
 			return path
 		}
+		return tempSocketPath(env, dir, limit)
 	}
 	if env.goos == "linux" {
 		run := "/run/user/" + strconv.Itoa(env.uid)
@@ -134,9 +139,15 @@ func defaultSocketPath(env socketEnv) string {
 			return path
 		}
 	}
-	sum := sha256.Sum256([]byte(strconv.Itoa(env.uid) + "\x00" + cache))
+	return tempSocketPath(env, cache, limit)
+}
+
+// tempSocketPath returns the socket path in a short hashed directory of the temporary directory. The hash covers the user
+// and key, so each key gets its own socket. It returns "" when the path does not fit within limit.
+func tempSocketPath(env socketEnv, key string, limit int) string {
+	sum := sha256.Sum256([]byte(strconv.Itoa(env.uid) + "\x00" + key))
 	short := filepath.Join(env.tempDir(), "wts-"+hex.EncodeToString(sum[:4]), socketFileName)
-	if fits(short) {
+	if len(short) <= limit {
 		return short
 	}
 	return ""
