@@ -115,7 +115,14 @@ func Resolve(envValue, settingPath string) (State, error) {
 // omits "enabled" or sets it to null instead of treating it as false.
 type settingDocument struct {
 	Enabled *bool `json:"enabled"`
+	// Version 2 marks a setting written by 0.1.5 or later. Installers before 0.1.5 wrote {"enabled": false} for every
+	// user; that legacy "off" is ignored once (the default, on, applies) so those users see update notices. A user who
+	// turns the check off again writes version 2, which is honored.
+	Version int `json:"version,omitempty"`
 }
+
+// settingVersion is the Version written by WriteSetting.
+const settingVersion = 2
 
 // ReadSetting returns the persisted setting at path. found is false when there is no file, and then on is false. An
 // empty path has no file.
@@ -143,6 +150,9 @@ func ReadSetting(path string) (on, found bool, err error) {
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return false, false, fmt.Errorf("read update check setting %s: unexpected trailing data", path)
 	}
+	if !*doc.Enabled && doc.Version < settingVersion {
+		return false, false, nil // legacy installer-written "off": ignored once, see settingDocument.Version
+	}
 	return *doc.Enabled, true, nil
 }
 
@@ -156,7 +166,7 @@ func absentFile(err error) bool {
 // WriteSetting writes the setting at path with mode 0600. The file is replaced atomically, and its folder is created when
 // it is missing.
 func WriteSetting(path string, on bool) error {
-	data, err := json.Marshal(settingDocument{Enabled: &on})
+	data, err := json.Marshal(settingDocument{Enabled: &on, Version: settingVersion})
 	if err != nil {
 		return fmt.Errorf("encode update check setting: %w", err)
 	}

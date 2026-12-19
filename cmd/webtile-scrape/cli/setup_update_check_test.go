@@ -45,7 +45,7 @@ func requireUpdateCheckSetting(t *testing.T, path string, want *bool) {
 	if err != nil {
 		t.Fatalf("ReadFile(%s): %v", path, err)
 	}
-	wantJSON := fmt.Sprintf("{\"enabled\":%t}\n", *want)
+	wantJSON := fmt.Sprintf("{\"enabled\":%t,\"version\":2}\n", *want)
 	if string(raw) != wantJSON {
 		t.Fatalf("setting file bytes = %q, want %q", string(raw), wantJSON)
 	}
@@ -742,7 +742,7 @@ func TestSetupUpdateCheckUndoRequiresConfirmation(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(`{"enabled":true}`), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(`{"enabled":true,"version":2}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chmod(path, 0o000); err != nil {

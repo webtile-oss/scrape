@@ -25,9 +25,9 @@ func TestReadSettingStates(t *testing.T) {
 		wantErr   bool
 	}{
 		{name: "absent file is not found", content: nil},
-		{name: "on is found and on", content: strPtr(`{"enabled":true}`), wantOn: true, wantFound: true},
-		{name: "off is found and off", content: strPtr(`{"enabled":false}`), wantFound: true},
-		{name: "trailing whitespace is valid", content: strPtr("{\"enabled\":false} \n"), wantFound: true},
+		{name: "on is found and on", content: strPtr(`{"enabled":true,"version":2}`), wantOn: true, wantFound: true},
+		{name: "off is found and off", content: strPtr(`{"enabled":false,"version":2}`), wantFound: true},
+		{name: "trailing whitespace is valid", content: strPtr("{\"enabled\":false,\"version\":2} \n"), wantFound: true},
 		{name: "empty file is an error", content: strPtr(``), wantErr: true},
 		{name: "missing enabled field is an error", content: strPtr(`{}`), wantErr: true},
 		{name: "null document is an error", content: strPtr(`null`), wantErr: true},
@@ -35,8 +35,8 @@ func TestReadSettingStates(t *testing.T) {
 		{name: "non-boolean enabled field is an error", content: strPtr(`{"enabled":"true"}`), wantErr: true},
 		{name: "malformed JSON is an error", content: strPtr(`{"enabled":`), wantErr: true},
 		{name: "unknown field is an error", content: strPtr(`{"enabled":true,"extra":1}`), wantErr: true},
-		{name: "trailing garbage is an error", content: strPtr(`{"enabled":true} trailing`), wantErr: true},
-		{name: "second JSON object is an error", content: strPtr(`{"enabled":true}{"enabled":false}`), wantErr: true},
+		{name: "trailing garbage is an error", content: strPtr(`{"enabled":true,"version":2} trailing`), wantErr: true},
+		{name: "second JSON object is an error", content: strPtr(`{"enabled":true,"version":2}{"enabled":false,"version":2}`), wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,9 +79,9 @@ func TestWriteSettingRoundTripsAndReplacesAtomically(t *testing.T) {
 		on      bool
 		wantRaw string
 	}{
-		{on: true, wantRaw: "{\"enabled\":true}\n"},
-		{on: false, wantRaw: "{\"enabled\":false}\n"},
-		{on: true, wantRaw: "{\"enabled\":true}\n"},
+		{on: true, wantRaw: "{\"enabled\":true,\"version\":2}\n"},
+		{on: false, wantRaw: "{\"enabled\":false,\"version\":2}\n"},
+		{on: true, wantRaw: "{\"enabled\":true,\"version\":2}\n"},
 	} {
 		if err := WriteSetting(path, tc.on); err != nil {
 			t.Fatalf("WriteSetting(%t): %v", tc.on, err)
