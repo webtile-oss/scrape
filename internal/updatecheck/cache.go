@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"strings"
@@ -38,7 +37,7 @@ func ReadCache(path string) (cache Cache, found bool, err error) {
 		return Cache{}, false, nil
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // G304: path is the cache file in the user cache directory, or a path the caller chose.
-	if errors.Is(err, fs.ErrNotExist) {
+	if absentFile(err) {
 		return Cache{}, false, nil
 	}
 	if err != nil {

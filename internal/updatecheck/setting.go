@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/webtile-oss/scrape/internal/brand"
 )
@@ -122,7 +123,7 @@ func ReadSetting(path string) (on, found bool, err error) {
 		return false, false, nil
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // G304: path is the setting file in the user config directory, or a path the caller chose.
-	if errors.Is(err, fs.ErrNotExist) {
+	if absentFile(err) {
 		return false, false, nil
 	}
 	if err != nil {
@@ -142,6 +143,13 @@ func ReadSetting(path string) (on, found bool, err error) {
 		return false, false, fmt.Errorf("read update check setting %s: unexpected trailing data", path)
 	}
 	return *doc.Enabled, true, nil
+}
+
+// absentFile reports whether err from reading a setting or cache file means that the file is not there. Both files live at
+// fixed paths under the user config and cache directories, so a parent directory that is a regular file (ENOTDIR, for example
+// an XDG directory that a sandbox points below a file) counts as no file instead of an error that every command reports.
+func absentFile(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // WriteSetting writes the setting at path with mode 0600. The file is replaced atomically, and its folder is created when
