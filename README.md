@@ -160,9 +160,9 @@ A page moves to Chromium when it is an empty single-page-app shell, shows a chal
 
 ## Security
 
-- Every fetch, redirect hop and browser subresource resolves DNS once and pins the address. Private, loopback, link-local, CGNAT, multicast and cloud metadata addresses are refused.
+- Every fetch, redirect hop and browser subresource resolves DNS once and pins the address. Private, loopback, link-local, CGNAT, multicast and cloud metadata addresses are refused. `--allow-private` opens the private ranges for a LAN or loopback service, but cloud metadata addresses stay refused.
 - The daemon listens on `127.0.0.1:4242` and a `0600` Unix socket. It refuses to bind any other address unless `WEBTILE_SCRAPE_AUTH_TOKEN` or `--auth-token` is set.
-- Chromium keeps its own OS sandbox and never inherits a `WEBTILE_*` environment variable, so a page cannot read your token or WireGuard configuration.
+- Chromium keeps its own OS sandbox and never inherits a `WEBTILE_*` environment variable, so a page cannot read your token or WireGuard configuration. In a container that runs as root, Chromium's sandbox cannot start: pass `--browser-no-sandbox` there, and only there. `webtile-scrape doctor` warns when root runs without it.
 - `--egress wireguard` sends every scrape through a WireGuard peer in user space, with no root, kernel module or Docker. If the tunnel is down, scrapes fail instead of leaving by the host network. `webtile-scrape egress status` shows the route.
 
 A hardened systemd user unit is in [`deploy/webtile-scrape.service`](deploy/webtile-scrape.service) and a non-root container build in [`deploy/Dockerfile`](deploy/Dockerfile). Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).

@@ -55,6 +55,9 @@ Every resolved IP is converted using `net/netip.Addr.Unmap()` first—unwrapping
 
 Additionally, hostnames matching `localhost`, `*.localhost`, or empty hostnames are rejected prior to DNS lookup.
 
+### Cloud Metadata Endpoints (Always Blocked)
+The cloud metadata addresses `169.254.169.254`, `169.254.170.2`, `fd00:ec2::254` and `100.100.100.200` are refused with `SSRF_BLOCKED` (`address <ip> is a cloud metadata endpoint and is always blocked`) even with `--allow-private`, whether they are dialed as literals, through a hostname that resolves to them, after a redirect, or by the browser through the in-process CONNECT proxy, which uses the same pinned dialer. `--allow-private` exists for scraping a LAN or loopback service, never for reading instance credentials.
+
 ### Atomic Single-Resolve Pinning
 1. `PinnedDialer.DialContext(ctx, network, addr)` splits `host, port`.
 2. If `host` is an IP literal, validate it directly.
@@ -78,9 +81,10 @@ Additionally, hostnames matching `localhost`, `*.localhost`, or empty hostnames 
 ## 3. Daemon Exposure, IPC, and Authentication
 
 ### Local Mode (Default)
-- **Unix socket (Linux/macOS):** `$XDG_RUNTIME_DIR/webtile/scrape/daemon.sock`, or the first fallback that fits the system's socket path limit (a private `/run/user/<uid>` on Linux, the user cache folder, or `<temp dir>/wts-<hash>`), created inside a `0700` directory that the user owns, with socket permissions `0600` (accessible only by the owning user). A directory that someone else owns, or that is not `0700`, is refused.
+- **Unix socket (Linux/macOS):** `$XDG_RUNTIME_DIR/webtile/scrape/daemon.sock`, or the first fallback that fits the system's socket path limit (a private `/run/user/<uid>` on Linux, the user cache folder, or `<temp dir>/wts-<hash>`; when `XDG_RUNTIME_DIR` is set but too long, only `<temp dir>/wts-<hash>` with a hash that covers the `XDG_RUNTIME_DIR` value, so a sandboxed process with its own runtime directory never falls back to the real user's `/run/user/<uid>` daemon), created inside a `0700` directory that the user owns, with socket permissions `0600` (accessible only by the owning user). A directory that someone else owns, or that is not `0700`, is refused.
 - **Loopback TCP:** `127.0.0.1:4242` with `Host`-header verification (blocks browser DNS-rebinding attacks). A TCP port is reachable by every local user, unlike the `0600` socket: on a multi-user host set `--auth-token` (enforced on TCP even on loopback) or start with `--listen off`. A daemon that `webtile-scrape mcp` starts on Unix serves the socket only.
 - **No wildcard CORS:** Does not set `Access-Control-Allow-Origin: *` unless explicitly configured.
+- **Foreign `Origin` refused:** on the TCP listener a request whose `Origin` header is not an `http` or `https` origin of an allowed host (including `null` and an origin with a path) gets `403` `FORBIDDEN_HOST` `origin is not allowed on this listener`, so a web page in the user's browser cannot drive `/v1/*` or `/mcp` even when DNS points at loopback. Requests without `Origin` (CLI clients, agents) are not affected.
 - **Where Host and auth are enforced:** the REST handler (`internal/httpapi`) enforces the `Host` allowlist and the Bearer token on the TCP listener, and the same handler fronts `POST /mcp`. The MCP transport handler itself performs no `Host` or authentication check (the SDK's own localhost protection is switched off so that `--allowed-host` names work), so it must only ever be mounted behind that handler.
 - **Socket directory and files:** the daemon refuses a socket directory that is not owned by the user or is group/other accessible, removes an existing socket path only when it is a socket that nobody answers on, never touches a regular file at that path, and removes the socket it created on shutdown. The auto-start lock file and the daemon log are created `0600` in `0700` directories.
 
