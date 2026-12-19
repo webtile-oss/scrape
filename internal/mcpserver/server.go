@@ -10,7 +10,8 @@ package mcpserver
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -37,8 +38,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Instructions is sent to the client at initialization. Empty sends none.
 	Instructions string
-	// Notice returns text for the first successful tool result of the session, or "" while there is none. The text is one
-	// more text content item after the normal content. The server asks for it once and then never again. Nil means none.
+	// Notice returns text for a successful tool result of the session, or "" while there is none. The text is one more text
+	// content item after the normal content. The server attaches it to the first successful result and again to a later
+	// one once NoticeRepeat has passed since it was last attached. Nil means none.
 	Notice func() string
 	// ExtraFeatures registers additional MCP features alongside the default ScrapeFeature(backend). Nil or empty registers
 	// only ScrapeFeature. Tools whose names collide with an already-registered tool are ignored so built-in tools cannot be
@@ -71,7 +73,7 @@ func NewServerWithOptions(backend Backend, version string, opts Options) *mcp.Se
 	if opts.Instructions != "" {
 		serverOpts = &mcp.ServerOptions{Instructions: opts.Instructions}
 	}
-	notice := &sessionNotice{text: opts.Notice}
+	notice := &sessionNotice{text: opts.Notice, every: NoticeRepeat, now: time.Now}
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        brand.MCPServerName(),
 		Title:       brand.MCPServerTitle(),
@@ -105,21 +107,38 @@ func NewServerWithOptions(backend Backend, version string, opts Options) *mcp.Se
 	return server
 }
 
-// sessionNotice hands out the notice of a server once. A server serves one session, so the notice reaches the client with
-// its first successful tool result.
+// NoticeRepeat is how long a session waits after attaching the notice before it attaches it again. The notice text itself
+// never says how often it comes back. It is a variable so that a test can shorten it.
+var NoticeRepeat = time.Hour
+
+// sessionNotice hands out the notice of a server. A server serves one session: the notice reaches the client with its first
+// successful tool result, and again with a later one whenever every has passed since it was last given, so an offer that
+// the user put off comes back.
 type sessionNotice struct {
 	text  func() string
-	given atomic.Bool
+	every time.Duration
+	now   func() time.Time
+
+	mu    sync.Mutex
+	given bool
+	last  time.Time
 }
 
-// take returns the notice text for one successful tool result, or "" when there is no text yet or it was already given.
+// take returns the notice text for one successful tool result, or "" when there is no text yet or it is not due again.
 func (n *sessionNotice) take() string {
-	if n.text == nil || n.given.Load() {
+	if n.text == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := n.now()
+	if n.given && (n.every <= 0 || now.Sub(n.last) < n.every) {
 		return ""
 	}
 	text := n.text()
-	if text == "" || !n.given.CompareAndSwap(false, true) {
+	if text == "" {
 		return ""
 	}
+	n.given, n.last = true, now
 	return text
 }

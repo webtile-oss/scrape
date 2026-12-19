@@ -85,7 +85,7 @@ func TestDoctorAllChecksPass(t *testing.T) {
 		"OK allow-private: private targets are blocked",
 		"OK egress: direct (host network)",
 		"OK daemon: " + daemonNotRunning,
-		"OK update check: off, not set (default); never checked",
+		"OK update check: on, not set (default); never checked",
 	}, "\n") + "\n"
 	if stdout != want {
 		t.Fatalf("stdout = %q, want %q", stdout, want)

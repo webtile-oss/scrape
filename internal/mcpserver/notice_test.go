@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -149,5 +150,64 @@ func TestInstructionsAreSentOnlyWhenSet(t *testing.T) {
 	without := connect(t, NewServer(okService(), "test"))
 	if got := without.InitializeResult().Instructions; got != "" {
 		t.Fatalf("Instructions = %q without an option, want none", got)
+	}
+}
+
+// TestSessionNoticeComesBackAfterTheRepeatInterval checks that the notice is given with the first successful result, not
+// again before every has passed since it was last given, and again once it has, so an offer the user put off returns.
+func TestSessionNoticeComesBackAfterTheRepeatInterval(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	n := &sessionNotice{text: func() string { return noticeText }, every: time.Hour, now: func() time.Time { return clock }}
+	steps := []struct {
+		advance time.Duration
+		want    string
+	}{
+		{0, noticeText},
+		{time.Minute, ""},
+		{58 * time.Minute, ""},
+		{time.Minute, noticeText},
+		{30 * time.Minute, ""},
+		{2 * time.Hour, noticeText},
+	}
+	for i, step := range steps {
+		clock = clock.Add(step.advance)
+		if got := n.take(); got != step.want {
+			t.Fatalf("step %d (+%v): take() = %q, want %q", i, step.advance, got, step.want)
+		}
+	}
+}
+
+// TestSessionNoticeWithoutIntervalIsGivenOnce keeps the one-shot behaviour for a zero interval.
+func TestSessionNoticeWithoutIntervalIsGivenOnce(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	n := &sessionNotice{text: func() string { return noticeText }, now: func() time.Time { return clock }}
+	if got := n.take(); got != noticeText {
+		t.Fatalf("first take() = %q, want the notice", got)
+	}
+	clock = clock.Add(48 * time.Hour)
+	if got := n.take(); got != "" {
+		t.Fatalf("second take() = %q, want none", got)
+	}
+}
+
+// TestSessionNoticeDoesNotStartTheIntervalWithoutText checks that a session whose notice is not known yet gives it with the
+// first successful result after it becomes known, not an interval later.
+func TestSessionNoticeDoesNotStartTheIntervalWithoutText(t *testing.T) {
+	t.Parallel()
+
+	clock := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	text := ""
+	n := &sessionNotice{text: func() string { return text }, every: time.Hour, now: func() time.Time { return clock }}
+	if got := n.take(); got != "" {
+		t.Fatalf("take() before the text is known = %q, want none", got)
+	}
+	text = noticeText
+	clock = clock.Add(time.Minute)
+	if got := n.take(); got != noticeText {
+		t.Fatalf("take() once the text is known = %q, want the notice", got)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/webtile-oss/scrape/internal/scheduler"
 	"github.com/webtile-oss/scrape/internal/service"
 	"github.com/webtile-oss/scrape/internal/updatecheck"
+	"github.com/webtile-oss/scrape/internal/version"
 )
 
 // checkStatus is the outcome of one doctor check, printed as the first word of its line.
@@ -327,8 +328,16 @@ func checkUpdateCheck(cfg config.Config) checkResult {
 	case found:
 		last = fmt.Sprintf("last checked %s, latest %s", cache.CheckedAt.UTC().Format(time.RFC3339), strings.TrimPrefix(cache.Latest, "v"))
 	}
-	return checkResult{status: statusOK, label: label, detail: onOff + ", " + describeUpdateCheckSource(state) + "; " + last}
+	result := checkResult{status: statusOK, label: label, detail: onOff + ", " + describeUpdateCheckSource(state) + "; " + last}
+	if found && updatecheck.UpdateAvailable(doctorVersion, cache.Latest) {
+		result.status = statusWarn
+		result.detail += "; an update with bug fixes and new features is available: run webtile-scrape update"
+	}
+	return result
 }
+
+// doctorVersion is the version that checkUpdateCheck compares with the latest release. A test replaces it.
+var doctorVersion = version.Version
 
 // describeUpdateCheckSource names where the update check state is set.
 func describeUpdateCheckSource(state updatecheck.State) string {

@@ -84,7 +84,7 @@ Any other MCP client takes the same command in its JSON configuration:
 
 </details>
 
-Release checks are off unless you turn them on, and `setup --yes` never turns them on. Setup asks once whether `webtile-scrape mcp` may check GitHub Releases once a day. With the check on, your agent tells you about a new release once per session and asks before it updates. Turn it off with `webtile-scrape setup --update-check=off` or `WEBTILE_SCRAPE_UPDATE_CHECK=off`.
+Once a day, `webtile-scrape mcp` asks GitHub Releases whether a newer version is out. When one is, your agent offers you the update, and brings it up again later if you put it off. Nothing is installed unless you agree. Turn the check off with `webtile-scrape setup --update-check=off` or `WEBTILE_SCRAPE_UPDATE_CHECK=off`.
 
 ## What your agent gets
 

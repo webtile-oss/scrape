@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -11,11 +10,9 @@ import (
 	"github.com/webtile-oss/scrape/internal/updatecheck"
 )
 
-// setupUpdateCheckQuestion is the question that setup asks once about the daily release check.
-const setupUpdateCheckQuestion = "Check GitHub once a day for new webtile-scrape releases? Your agent tells you when one is out."
-
-// updateCheckNoTerminalLine is printed when setup cannot open a terminal to ask about the daily release check.
-const updateCheckNoTerminalLine = "update check: off, not asked: no terminal to answer on. Turn it on with: webtile-scrape setup --update-check=on"
+// updateCheckDefaultLine is printed when neither the setting file nor WEBTILE_SCRAPE_UPDATE_CHECK decides, so the daily
+// release check runs by default. It only notifies: the agent offers an update and the user decides.
+const updateCheckDefaultLine = "update check: on (default): once a day webtile-scrape asks GitHub for the latest release, and your agent offers you an update when one is out; nothing is installed without your consent. Turn it off with: webtile-scrape setup --update-check=off"
 
 // releaseCheckSettingPath returns the setting file of the daily release check. A test replaces it, so that no setup run
 // reads or writes the real user config directory.
@@ -25,8 +22,6 @@ var releaseCheckSettingPath = updatecheck.SettingPath
 type updateCheckRequest struct {
 	// value is "on" or "off" when --update-check names one, and "" otherwise.
 	value string
-	// yes answers the question with yes, as --yes does for the other questions of setup.
-	yes bool
 	// undo removes the setting file.
 	undo bool
 	// dry writes nothing and asks nothing.
@@ -39,17 +34,14 @@ type updateCheckAction int
 const (
 	// updateCheckDone means the status, dry-run plan, explicit flag write, or error was already handled.
 	updateCheckDone updateCheckAction = iota
-	// updateCheckAsk means no setting file exists and WEBTILE_SCRAPE_UPDATE_CHECK is unset, so setup should ask on the terminal.
-	updateCheckAsk
 	// updateCheckRemove means --undo found an existing setting file to remove after confirmation.
 	updateCheckRemove
 )
 
 // updateCheckPlan is the planned update-check work for one setup run.
 type updateCheckPlan struct {
-	action   updateCheckAction
-	path     string
-	envValue string
+	action updateCheckAction
+	path   string
 	// written reports whether planning already wrote the setting file (from --update-check=on|off).
 	written bool
 	// failed reports whether planning failed to locate, inspect, read, or write the setting file.
@@ -120,22 +112,10 @@ func planUpdateCheck(env setupEnv, req updateCheckRequest, stdout io.Writer) upd
 		return updateCheckPlan{action: updateCheckDone}
 	}
 
-	// --yes answers the questions about the agent tools. It never answers this one: the daily release check contacts GitHub,
-	// so it stays off until --update-check=on or a "y" on the terminal turns it on.
-	if req.yes {
-		_, _ = fmt.Fprintln(stdout, "update check: off (not set); --yes never turns the daily release check on. Turn it on with: webtile-scrape setup --update-check=on")
-		return updateCheckPlan{action: updateCheckDone}
-	}
-	if req.dry {
-		_, _ = fmt.Fprintln(stdout, "update check: off; a real run asks about it, or turns it on with --update-check=on")
-		return updateCheckPlan{action: updateCheckDone}
-	}
-	return updateCheckPlan{action: updateCheckAsk, path: path, envValue: envValue}
-}
-
-// askAndWriteUpdateCheck asks the daily release check question on r and writes the answer to p.path.
-func askAndWriteUpdateCheck(p updateCheckPlan, r *bufio.Reader, stdout, stderr io.Writer) (failed bool) {
-	return writeUpdateCheck(p.path, askSetupReader(stderr, r, setupUpdateCheckQuestion), p.envValue, false, stdout)
+	// Neither the environment nor a setting file decides, so the check is on by default. Setup writes nothing for it, so a
+	// later default still applies and --update-check=off stays the one explicit choice.
+	_, _ = fmt.Fprintln(stdout, updateCheckDefaultLine)
+	return updateCheckPlan{action: updateCheckDone}
 }
 
 // updateCheckStateWord returns "on" when on is true and "off" otherwise.
