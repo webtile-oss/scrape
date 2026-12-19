@@ -365,7 +365,7 @@ func TestSetupPlanPrintsCommandsAndStopsWithoutTerminal(t *testing.T) {
 		"    write " + filepath.Join(f.home, ".claude", "skills", "webtile-scrape", "SKILL.md"),
 		"Agent skill for Codex CLI: add",
 		"    write " + filepath.Join(f.home, ".codex", "skills", "webtile-scrape", "SKILL.md"),
-		"update check: off, not asked: no terminal to answer on. Turn it on with: webtile-scrape setup --update-check=on",
+		updateCheckDefaultLine,
 		"No terminal to answer on, so nothing was changed. Run: '" + f.exe + "' setup --harness 'claude,codex' --yes",
 		"",
 	}, "\n")

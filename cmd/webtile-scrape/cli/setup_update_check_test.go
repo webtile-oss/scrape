@@ -63,93 +63,32 @@ func failTerminal(t *testing.T, reason string) func() (io.ReadCloser, error) {
 // boolPtr returns a pointer to b.
 func boolPtr(b bool) *bool { return &b }
 
-func TestSetupUpdateCheckQuestionAnswers(t *testing.T) {
-	tests := []struct {
-		name      string
-		answer    string
-		wantState *bool
-	}{
-		{name: "enter means on", answer: "\n", wantState: boolPtr(true)},
-		{name: "y means on", answer: "y\n", wantState: boolPtr(true)},
-		{name: "n means off", answer: "n\n", wantState: boolPtr(false)},
-		{name: "end of input means off", answer: "", wantState: boolPtr(false)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+// setupUpdateCheckQuestion is the start of the question that setup asked about the daily release check up to v0.1.4. The
+// check is now on by default, so setup must never print it.
+const setupUpdateCheckQuestion = "Check GitHub once a day"
+
+// TestSetupUpdateCheckDefaultIsOnWithoutAsking checks that setup without a setting file and without the variable reports the
+// check as on by default, asks nothing about it, and writes no setting file, so --update-check=off stays the only way that
+// a file turns it off. A second run reports the same.
+func TestSetupUpdateCheckDefaultIsOnWithoutAsking(t *testing.T) {
+	for _, args := range [][]string{nil, {"--yes"}} {
+		t.Run(strings.Join(append([]string{"args"}, args...), " "), func(t *testing.T) {
 			f := newSetupFixture(t)
-			env := f.env()
-			env.openTerminal = setupTerminal(tt.answer)
-
-			code, stdout, stderr := f.run(env)
-			if code != 0 {
-				t.Fatalf("exit code = %d (stderr %q)", code, stderr)
+			for run := 1; run <= 2; run++ {
+				env := f.env()
+				env.openTerminal = failTerminal(t, "the update check must not open the terminal")
+				code, stdout, stderr := f.run(env, args...)
+				if code != 0 {
+					t.Fatalf("run %d exit code = %d (stderr %q)", run, code, stderr)
+				}
+				if strings.Contains(stderr, setupUpdateCheckQuestion) {
+					t.Fatalf("run %d asked about the update check: %q", run, stderr)
+				}
+				if !strings.Contains(stdout, updateCheckDefaultLine) {
+					t.Fatalf("run %d stdout does not contain %q:\n%s", run, updateCheckDefaultLine, stdout)
+				}
+				requireUpdateCheckSetting(t, updateCheckSettingFile(t), nil)
 			}
-			if !strings.Contains(stderr, setupUpdateCheckQuestion+" [Y/n] ") {
-				t.Fatalf("question missing from stderr: %q", stderr)
-			}
-			requireUpdateCheckSetting(t, updateCheckSettingFile(t), tt.wantState)
-			if !strings.Contains(stdout, "update check: ") {
-				t.Fatalf("stdout does not report the update check:\n%s", stdout)
-			}
-		})
-	}
-}
-
-func TestSetupUpdateCheckAsksOnceAndNotOnRerun(t *testing.T) {
-	tests := []struct {
-		name      string
-		answer    string
-		wantOn    bool
-		wantRerun string
-	}{
-		{
-			name:      "no writes false and second run does not ask",
-			answer:    "n\n",
-			wantOn:    false,
-			wantRerun: "update check: off, set in the setting file. Turn it on with: webtile-scrape setup --update-check=on",
-		},
-		{
-			name:      "end of input writes false and second run does not ask",
-			answer:    "",
-			wantOn:    false,
-			wantRerun: "update check: off, set in the setting file. Turn it on with: webtile-scrape setup --update-check=on",
-		},
-		{
-			name:      "yes writes true and second run does not ask",
-			answer:    "y\n",
-			wantOn:    true,
-			wantRerun: "update check: on, set in the setting file. Turn it off with: webtile-scrape setup --update-check=off",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newSetupFixture(t)
-			path := updateCheckSettingFile(t)
-
-			firstEnv := f.env()
-			firstEnv.openTerminal = setupTerminal(tt.answer)
-			code, _, stderr := f.run(firstEnv)
-			if code != 0 {
-				t.Fatalf("first run exit code = %d (stderr %q)", code, stderr)
-			}
-			if !strings.Contains(stderr, setupUpdateCheckQuestion+" [Y/n] ") {
-				t.Fatalf("first run did not ask the question: %q", stderr)
-			}
-			requireUpdateCheckSetting(t, path, boolPtr(tt.wantOn))
-
-			secondEnv := f.env()
-			secondEnv.openTerminal = failTerminal(t, "re-run with an existing setting file must not open the terminal")
-			code, stdout, stderr := f.run(secondEnv)
-			if code != 0 {
-				t.Fatalf("second run exit code = %d (stderr %q)", code, stderr)
-			}
-			if strings.Contains(stderr, setupUpdateCheckQuestion) || strings.Contains(stderr, "[Y/n]") {
-				t.Fatalf("second run asked a question: %q", stderr)
-			}
-			if !strings.Contains(stdout, tt.wantRerun) {
-				t.Fatalf("second run stdout does not contain %q:\n%s", tt.wantRerun, stdout)
-			}
-			requireUpdateCheckSetting(t, path, boolPtr(tt.wantOn))
 		})
 	}
 }
@@ -185,38 +124,6 @@ func TestSetupUpdateCheckRerunWithPendingToolDoesNotAskUpdateCheck(t *testing.T)
 		t.Fatalf("stdout does not contain %q:\n%s", wantLine, stdout)
 	}
 	requireUpdateCheckSetting(t, path, boolPtr(false))
-}
-
-// TestSetupUpdateCheckYesFlagLeavesItOff checks that --yes never turns the daily release check on: it contacts GitHub, so
-// only --update-check=on or an answer of yes on the terminal enables it.
-func TestSetupUpdateCheckYesFlagLeavesItOff(t *testing.T) {
-	f := newSetupFixture(t, "claude")
-	env := f.env()
-	env.openTerminal = failTerminal(t, "--yes must not open the terminal")
-
-	code, stdout, stderr := f.run(env, "--yes")
-	if code != 0 {
-		t.Fatalf("exit code = %d (stderr %q)", code, stderr)
-	}
-	if strings.Contains(stderr, "[Y/n]") {
-		t.Fatalf("--yes asked a question: %q", stderr)
-	}
-	requireUpdateCheckSetting(t, updateCheckSettingFile(t), nil)
-	for _, want := range []string{
-		"update check: off (not set); --yes never turns the daily release check on. Turn it on with: webtile-scrape setup --update-check=on",
-		"Claude Code (claude): added",
-	} {
-		if !strings.Contains(stdout, want) {
-			t.Fatalf("stdout does not contain %q:\n%s", want, stdout)
-		}
-	}
-
-	// A resolved on-state still comes from the file or the variable, never from --yes.
-	code, stdout, _ = f.run(env, "--yes", "--update-check=on")
-	if code != 0 || !strings.Contains(stdout, "update check: on, saved in ") {
-		t.Fatalf("--update-check=on with --yes: code %d, stdout:\n%s", code, stdout)
-	}
-	requireUpdateCheckSetting(t, updateCheckSettingFile(t), boolPtr(true))
 }
 
 func TestSetupUpdateCheckYesFlagRespectsExistingFile(t *testing.T) {
@@ -318,8 +225,8 @@ func TestSetupUpdateCheckWithoutTerminalLeavesSettingAlone(t *testing.T) {
 	if strings.Contains(stderr, setupUpdateCheckQuestion) || strings.Contains(stderr, "[Y/n]") {
 		t.Fatalf("setup without a terminal printed a prompt: %q", stderr)
 	}
-	if !strings.Contains(stdout, "update check: off, not asked: no terminal to answer on. Turn it on with: webtile-scrape setup --update-check=on") {
-		t.Fatalf("stdout does not say the check was not asked:\n%s", stdout)
+	if !strings.Contains(stdout, updateCheckDefaultLine) {
+		t.Fatalf("stdout does not report the default:\n%s", stdout)
 	}
 	requireUpdateCheckSetting(t, updateCheckSettingFile(t), nil)
 }
@@ -332,14 +239,14 @@ func TestSetupUpdateCheckDryRunWritesNothingAndAsksNothing(t *testing.T) {
 		wantOut  string
 	}{
 		{
-			name:    "absent without yes shows ask plan",
+			name:    "absent without yes reports the default",
 			args:    []string{"--dry-run"},
-			wantOut: "update check: off; a real run asks about it, or turns it on with --update-check=on",
+			wantOut: updateCheckDefaultLine,
 		},
 		{
-			name:    "absent with yes stays off",
+			name:    "absent with yes reports the default",
 			args:    []string{"--dry-run", "--yes"},
-			wantOut: "update check: off (not set); --yes never turns the daily release check on",
+			wantOut: updateCheckDefaultLine,
 		},
 		{
 			name:    "absent with explicit off shows planned off",
@@ -398,14 +305,14 @@ func TestSetupUpdateCheckDryRunWritesNothingAndAsksNothing(t *testing.T) {
 	}
 }
 
-func TestSetupUpdateCheckUndoRemovesTheSettingAndNextRunAsksAgain(t *testing.T) {
+func TestSetupUpdateCheckUndoRemovesTheSettingAndNextRunUsesTheDefault(t *testing.T) {
 	f := newSetupFixture(t)
 	path := updateCheckSettingFile(t)
 
-	// First run: user declines, which persists enabled:false.
+	// First run: the user turns the check off, which persists enabled:false.
 	env := f.env()
-	env.openTerminal = setupTerminal("n\n")
-	if code, _, stderr := f.run(env); code != 0 {
+	env.openTerminal = setupTerminal("y\n")
+	if code, _, stderr := f.run(env, "--update-check=off"); code != 0 {
 		t.Fatalf("first setup exit code = %d (stderr %q)", code, stderr)
 	}
 	requireUpdateCheckSetting(t, path, boolPtr(false))
@@ -431,20 +338,20 @@ func TestSetupUpdateCheckUndoRemovesTheSettingAndNextRunAsksAgain(t *testing.T) 
 		t.Fatalf("second undo stdout = %q, want nothing to change", stdout)
 	}
 
-	// Next setup run asks again because the setting file was removed.
+	// Next setup run reports the default again because the setting file was removed, and asks nothing about it.
 	againEnv := f.env()
 	againEnv.openTerminal = setupTerminal("y\n")
 	code, stdout, stderr = f.run(againEnv)
 	if code != 0 {
 		t.Fatalf("setup after undo exit code = %d (stderr %q)", code, stderr)
 	}
-	if !strings.Contains(stderr, setupUpdateCheckQuestion+" [Y/n] ") {
-		t.Fatalf("setup after undo did not ask again: %q", stderr)
+	if strings.Contains(stderr, setupUpdateCheckQuestion) {
+		t.Fatalf("setup after undo asked about the update check: %q", stderr)
 	}
-	if !strings.Contains(stdout, "update check: on, saved in "+path) {
-		t.Fatalf("setup after undo stdout does not report saving:\n%s", stdout)
+	if !strings.Contains(stdout, updateCheckDefaultLine) {
+		t.Fatalf("setup after undo stdout does not report the default:\n%s", stdout)
 	}
-	requireUpdateCheckSetting(t, path, boolPtr(true))
+	requireUpdateCheckSetting(t, path, nil)
 }
 
 func TestSetupUpdateCheckEnvironmentDecides(t *testing.T) {
@@ -904,7 +811,7 @@ func TestSetupUpdateCheckInteractiveOrderingAndSingleTerminal(t *testing.T) {
 		requireUpdateCheckSetting(t, path, nil)
 	})
 
-	t.Run("type-ahead y then n on one stream adds tool and saves off", func(t *testing.T) {
+	t.Run("accepting the pending tool asks nothing about the update check and writes no setting", func(t *testing.T) {
 		f := newSetupFixture(t, "claude")
 		path := updateCheckSettingFile(t)
 		opens := 0
@@ -921,44 +828,16 @@ func TestSetupUpdateCheckInteractiveOrderingAndSingleTerminal(t *testing.T) {
 		if opens != 1 {
 			t.Fatalf("openTerminal called %d times, want 1", opens)
 		}
-		toolPromptIdx := strings.Index(stderr, "Add webtile-scrape to these tools? [Y/n] ")
-		ucPromptIdx := strings.Index(stderr, setupUpdateCheckQuestion+" [Y/n] ")
-		if toolPromptIdx < 0 || ucPromptIdx < 0 || toolPromptIdx >= ucPromptIdx {
-			t.Fatalf("prompts out of order in stderr: %q", stderr)
+		if strings.Contains(stderr, setupUpdateCheckQuestion) {
+			t.Fatalf("update-check question was asked: %q", stderr)
 		}
 		if got := f.callsContaining(f.addCall("claude")); len(got) != 1 {
 			t.Fatalf("claude add calls = %q, want 1", got)
 		}
-		if !strings.Contains(stdout, "update check: off, saved in "+path) {
-			t.Fatalf("stdout does not report saving off:\n%s", stdout)
+		if !strings.Contains(stdout, updateCheckDefaultLine) {
+			t.Fatalf("stdout does not report the default:\n%s", stdout)
 		}
-		requireUpdateCheckSetting(t, path, boolPtr(false))
-	})
-
-	t.Run("type-ahead y then y on one stream adds tool and saves on", func(t *testing.T) {
-		f := newSetupFixture(t, "claude")
-		path := updateCheckSettingFile(t)
-		opens := 0
-		env := f.env()
-		env.openTerminal = func() (io.ReadCloser, error) {
-			opens++
-			return io.NopCloser(strings.NewReader("y\ny\n")), nil
-		}
-
-		code, stdout, stderr := f.run(env)
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr)
-		}
-		if opens != 1 {
-			t.Fatalf("openTerminal called %d times, want 1", opens)
-		}
-		if got := f.callsContaining(f.addCall("claude")); len(got) != 1 {
-			t.Fatalf("claude add calls = %q, want 1", got)
-		}
-		if !strings.Contains(stdout, "update check: on, saved in "+path) {
-			t.Fatalf("stdout does not report saving on:\n%s", stdout)
-		}
-		requireUpdateCheckSetting(t, path, boolPtr(true))
+		requireUpdateCheckSetting(t, path, nil)
 	})
 }
 

@@ -175,7 +175,7 @@ func TestResolve(t *testing.T) {
 		wantSource string
 		wantErr    bool
 	}{
-		{name: "nothing set is off by default", wantSource: SourceDefault},
+		{name: "nothing set is on by default", wantOn: true, wantSource: SourceDefault},
 		{name: "file on turns the check on", fileOn: boolPtr(true), wantOn: true, wantSource: SourceFile},
 		{name: "file off turns the check off", fileOn: boolPtr(false), wantSource: SourceFile},
 		{name: "env on overrides a file that says off", envValue: "on", fileOn: boolPtr(false), wantOn: true, wantSource: EnvVar},

@@ -302,7 +302,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	plans = append(plans, run.planSkills(tools, *skill)...)
 	writeSetupPlan(stdout, command, env.goos, plans)
 	failures := countSetupState(plans, setupFailed)
-	ucPlan := planUpdateCheck(env, updateCheckRequest{value: updateCheckValue, yes: *yes, undo: *undo, dry: *dry}, stdout)
+	ucPlan := planUpdateCheck(env, updateCheckRequest{value: updateCheckValue, undo: *undo, dry: *dry}, stdout)
 	if ucPlan.failed {
 		failures++
 	}
@@ -343,33 +343,15 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	}
 
 	if changes == 0 {
-		switch ucPlan.action {
-		case updateCheckAsk:
-			tty, err := env.openTerminal()
-			if err != nil {
-				_, _ = fmt.Fprintln(stdout, updateCheckNoTerminalLine)
-				_, _ = fmt.Fprintln(stdout, "nothing to change")
-			} else {
-				defer func() { _ = tty.Close() }()
-				if askAndWriteUpdateCheck(ucPlan, bufio.NewReader(tty), stdout, stderr) {
-					failures++
-				}
-			}
-		default:
-			if !ucPlan.written {
-				_, _ = fmt.Fprintln(stdout, "nothing to change")
-			}
+		if !ucPlan.written {
+			_, _ = fmt.Fprintln(stdout, "nothing to change")
 		}
 		return finishSetup(stdout, env, plans, false, failures)
 	}
 
-	var ttyReader *bufio.Reader
 	if !*yes {
 		tty, err := env.openTerminal()
 		if err != nil {
-			if ucPlan.action == updateCheckAsk {
-				_, _ = fmt.Fprintln(stdout, updateCheckNoTerminalLine)
-			}
 			hint := setupNoTerminalHint(command, false, *harness, *skill, runtime.GOOS)
 			if ucPlan.written {
 				_, _ = fmt.Fprintf(stdout, "No terminal to answer on, so no tools were changed. %s\n", hint)
@@ -379,8 +361,7 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 			return setupExit(failures)
 		}
 		defer func() { _ = tty.Close() }()
-		ttyReader = bufio.NewReader(tty)
-		if !askSetupReader(stderr, ttyReader, "Add "+setupServerName+" to these tools?") {
+		if !askSetupReader(stderr, bufio.NewReader(tty), "Add "+setupServerName+" to these tools?") {
 			if ucPlan.written {
 				_, _ = fmt.Fprintln(stdout, "No tools were changed.")
 			} else {
@@ -391,12 +372,6 @@ func executeSetup(ctx context.Context, args []string, env setupEnv, stdout, stde
 	}
 
 	failures += applySetupPlans(ctx, plans, false, stdout, stderr)
-	switch ucPlan.action {
-	case updateCheckAsk:
-		if askAndWriteUpdateCheck(ucPlan, ttyReader, stdout, stderr) {
-			failures++
-		}
-	}
 	return finishSetup(stdout, env, plans, false, failures)
 }
 

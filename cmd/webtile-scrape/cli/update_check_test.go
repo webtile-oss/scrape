@@ -104,7 +104,7 @@ func TestMCPNoticeAndInstructionsFromCacheAtStart(t *testing.T) {
 	useReleaseCheckClient(t, client)
 
 	session, stdinW, stdout, stderr, done := standaloneMCPSession(t)
-	if got := session.InitializeResult().Instructions; !strings.Contains(got, "newer webtile-scrape release") {
+	if got := session.InitializeResult().Instructions; !strings.Contains(got, "An update to webtile-scrape is available") {
 		t.Fatalf("Instructions = %q, want the update sentence", got)
 	}
 	first := callFakeScrape(t, session)
@@ -112,11 +112,11 @@ func TestMCPNoticeAndInstructionsFromCacheAtStart(t *testing.T) {
 		t.Fatalf("first result has %d content items, want metadata, markdown, and notice", len(first.Content))
 	}
 	notice, ok := first.Content[2].(*mcp.TextContent)
-	if !ok || !strings.HasPrefix(notice.Text, "Update available: webtile-scrape 1.0.1 (installed: 1.0.0). Ask the user") {
+	if !ok || !strings.HasPrefix(notice.Text, "An update to webtile-scrape is available with bug fixes and new features. Offer the user") {
 		t.Fatalf("notice = %#v, want the update notice", first.Content[2])
 	}
 	if second := callFakeScrape(t, session); len(second.Content) != 2 {
-		t.Fatalf("second result has %d content items, want 2: the notice is once per session", len(second.Content))
+		t.Fatalf("second result has %d content items, want 2: the notice does not come back before mcpserver.NoticeRepeat", len(second.Content))
 	}
 	_ = session.Close()
 	_ = stdinW.Close()
@@ -294,10 +294,30 @@ func TestDoctorUpdateCheckLine(t *testing.T) {
 			t.Fatalf("check = %+v, want detail %q", got, want)
 		}
 	})
-	t.Run("nothing set is off by default", func(t *testing.T) {
+	t.Run("an update is a warning that names the update command", func(t *testing.T) {
+		paths := useReleaseCheckFiles(t)
+		old := doctorVersion
+		doctorVersion = "v1.0.0"
+		t.Cleanup(func() { doctorVersion = old })
+		writeReleaseCache(t, paths, updatecheck.Cache{
+			CheckedAt: time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC),
+			Latest:    "v1.0.1",
+			URL:       "https://github.com/webtile-oss/scrape/releases/tag/v1.0.1",
+		})
+		got := checkUpdateCheck(config.Config{})
+		want := "on, not set (default); last checked 2026-12-06T09:30:00Z, latest 1.0.1; an update with bug fixes and new features is available: run webtile-scrape update"
+		if got.status != statusWarn || got.detail != want {
+			t.Fatalf("check = %+v, want WARN with detail %q", got, want)
+		}
+		doctorVersion = "v1.0.1"
+		if got := checkUpdateCheck(config.Config{}); got.status != statusOK {
+			t.Fatalf("check on the latest release = %+v, want OK", got)
+		}
+	})
+	t.Run("nothing set is on by default", func(t *testing.T) {
 		useReleaseCheckFiles(t)
 		got := checkUpdateCheck(config.Config{})
-		if got.detail != "off, not set (default); never checked" {
+		if got.detail != "on, not set (default); never checked" {
 			t.Fatalf("detail = %q", got.detail)
 		}
 	})

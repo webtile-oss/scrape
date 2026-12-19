@@ -277,8 +277,8 @@ func mapCall(backend Backend) ToolFunc {
 }
 
 // toolHandler adapts run to an mcp.ToolHandler named tool. The handler never returns a protocol error: every failure,
-// including a recovered panic, is an isError result. Its records go to logger. The first successful result also carries
-// the session notice, when notice has one.
+// including a recovered panic, is an isError result. Its records go to logger. A successful result also carries the session
+// notice when one is due (see sessionNotice).
 func toolHandler(tool string, run ToolFunc, logger *slog.Logger, notice *sessionNotice) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		result := invoke(ctx, logger, tool, run, req.Params.Arguments)

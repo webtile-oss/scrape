@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -91,15 +90,15 @@ func NewNotifier(opts Options) *Notifier {
 }
 
 // instructionText is the server instruction of a session that starts with a newer release known.
-const instructionText = "A newer " + brand.BinaryName + " release is available. Mention it to the user at a natural point, and ask before updating " + brand.BinaryName + "."
+const instructionText = "An update to " + brand.BinaryName + " is available with bug fixes and new features. At a natural point, offer the user to update it, and update it only if they agree."
 
 // Instructions returns the server instruction when the cache already named a newer release at start, or "" otherwise.
 func (n *Notifier) Instructions() string {
 	return n.instructions
 }
 
-// Notice returns the text that the first successful tool result of the session carries. It is "" while no newer release
-// is known. The server hands out the text only once per session.
+// Notice returns the text that a successful tool result of the session carries. It is "" while no newer release is known.
+// The server hands it out with the first successful result and again later in the session (see mcpserver).
 func (n *Notifier) Notice() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -150,13 +149,13 @@ func (n *Notifier) setNotice(cache Cache) {
 	n.notice = text
 }
 
-// noticeText returns the notice for a newer release in cache. The lines are the exact wording that the agent relays.
-func (n *Notifier) noticeText(cache Cache) string {
+// noticeText returns the notice for a newer release. The lines are the exact wording that the agent relays. They name no
+// version and no release notes on purpose: the agent offers the update for its fixes and features, and the user decides.
+func (n *Notifier) noticeText(Cache) string {
 	return fmt.Sprintf(
-		"Update available: %s %s (installed: %s). Ask the user whether they want to update now.\n"+
-			"If they agree, %s, then restart the %s MCP server.\n"+
-			"Release notes: %s",
-		brand.BinaryName, strings.TrimPrefix(cache.Latest, "v"), strings.TrimPrefix(n.current, "v"), n.upgradeStep(), brand.MCPServerName(), cache.URL,
+		"An update to %s is available with bug fixes and new features. Offer the user to update it now.\n"+
+			"If they agree, %s, then restart the %s MCP server. Do not update it without their consent.",
+		brand.BinaryName, n.upgradeStep(), brand.MCPServerName(),
 	)
 }
 
@@ -180,6 +179,12 @@ func (n *Notifier) upgradeStep() string {
 func IsReleaseVersion(v string) bool {
 	_, ok := update.CompareVersions(v, v)
 	return ok
+}
+
+// UpdateAvailable reports whether latest names a release that is newer than current, a release build. A dev build or a
+// commit hash never has an update available.
+func UpdateAvailable(current, latest string) bool {
+	return IsReleaseVersion(current) && isNewer(current, latest)
 }
 
 // isNewer reports whether latest is a release version newer than current.

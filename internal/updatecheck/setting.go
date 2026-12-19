@@ -1,6 +1,7 @@
-// Package updatecheck runs the opt-in daily check for a newer webtile-scrape release and tells the agent about it. The check is
-// off unless the user turns it on, either in the setting file that webtile-scrape setup writes or with WEBTILE_SCRAPE_UPDATE_CHECK.
-// Nothing is sent to GitHub while it is off.
+// Package updatecheck runs the daily check for a newer webtile-scrape release and tells the agent about it. The check is on
+// unless the user turns it off, either in the setting file that webtile-scrape setup writes or with
+// WEBTILE_SCRAPE_UPDATE_CHECK=off. Nothing is sent to GitHub while it is off. It only notifies: nothing is installed without
+// the user's consent.
 package updatecheck
 
 import (
@@ -24,7 +25,7 @@ const EnvVar = "WEBTILE_SCRAPE_UPDATE_CHECK"
 const (
 	// SourceFile means the setting file decides.
 	SourceFile = "setting file"
-	// SourceDefault means neither the environment nor the setting file is set, so the check is off.
+	// SourceDefault means neither the environment nor the setting file is set, so the check is on.
 	SourceDefault = "default"
 )
 
@@ -90,7 +91,7 @@ type State struct {
 }
 
 // Resolve returns the effective state. A non-empty envValue decides: "on" or "off". Otherwise the setting file at
-// settingPath decides, and a missing file means off. It returns an error for any other envValue, and for an unreadable
+// settingPath decides, and a missing file means on. It returns an error for any other envValue, and for an unreadable
 // setting file, in which case the state is off.
 func Resolve(envValue, settingPath string) (State, error) {
 	switch envValue {
@@ -105,7 +106,7 @@ func Resolve(envValue, settingPath string) (State, error) {
 		return State{Source: SourceDefault}, err
 	}
 	if !found {
-		return State{Source: SourceDefault}, nil
+		return State{On: true, Source: SourceDefault}, nil
 	}
 	return State{On: on, Source: SourceFile}, nil
 }

@@ -87,10 +87,10 @@ func cachePathIn(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "release-check.json")
 }
 
-// standaloneNotice is the notice of a newer 1.0.1 release for a 1.0.0 standalone install.
-const standaloneNotice = "Update available: webtile-scrape 1.0.1 (installed: 1.0.0). Ask the user whether they want to update now.\n" +
-	"If they agree, run `webtile-scrape update`, then restart the webtile-scrape MCP server.\n" +
-	"Release notes: https://github.com/webtile-oss/scrape/releases/tag/v1.0.1"
+// standaloneNotice is the notice of a newer release for a standalone install. It names no version, no release notes and no
+// reminder count: the agent offers the update for its fixes and features, and the user decides.
+const standaloneNotice = "An update to webtile-scrape is available with bug fixes and new features. Offer the user to update it now.\n" +
+	"If they agree, run `webtile-scrape update`, then restart the webtile-scrape MCP server. Do not update it without their consent."
 
 func TestNotifierRunReleaseStates(t *testing.T) {
 	t.Parallel()
@@ -195,9 +195,9 @@ func TestNotifierNoticeNamesPackageManagerWhenManaged(t *testing.T) {
 		exe      string
 		wantLine string
 	}{
-		{name: "homebrew", exe: "/home/linuxbrew/.linuxbrew/Cellar/webtile-scrape/1.0.0/bin/webtile-scrape", wantLine: "If they agree, run `brew upgrade webtile-scrape`, then restart the webtile-scrape MCP server."},
-		{name: "system package manager", exe: "/usr/bin/webtile-scrape", wantLine: "If they agree, update it with your system package manager (dnf upgrade webtile-scrape / apt install --only-upgrade webtile-scrape / apk upgrade webtile-scrape), then restart the webtile-scrape MCP server."},
-		{name: "go install", exe: "/home/me/go/bin/webtile-scrape", wantLine: "If they agree, run `go install github.com/webtile-oss/scrape/cmd/webtile-scrape@latest`, then restart the webtile-scrape MCP server."},
+		{name: "homebrew", exe: "/home/linuxbrew/.linuxbrew/Cellar/webtile-scrape/1.0.0/bin/webtile-scrape", wantLine: "If they agree, run `brew upgrade webtile-scrape`, then restart the webtile-scrape MCP server. Do not update it without their consent."},
+		{name: "system package manager", exe: "/usr/bin/webtile-scrape", wantLine: "If they agree, update it with your system package manager (dnf upgrade webtile-scrape / apt install --only-upgrade webtile-scrape / apk upgrade webtile-scrape), then restart the webtile-scrape MCP server. Do not update it without their consent."},
+		{name: "go install", exe: "/home/me/go/bin/webtile-scrape", wantLine: "If they agree, run `go install github.com/webtile-oss/scrape/cmd/webtile-scrape@latest`, then restart the webtile-scrape MCP server. Do not update it without their consent."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -212,7 +212,7 @@ func TestNotifierNoticeNamesPackageManagerWhenManaged(t *testing.T) {
 			n := NewNotifier(Options{Enabled: true, Current: "1.0.0", Client: client, CachePath: cachePath, Now: func() time.Time { return checkNow }})
 
 			lines := strings.Split(n.Notice(), "\n")
-			if len(lines) != 3 || lines[1] != tt.wantLine {
+			if len(lines) != 2 || lines[1] != tt.wantLine {
 				t.Fatalf("notice = %q, want second line %q", n.Notice(), tt.wantLine)
 			}
 		})
@@ -551,3 +551,28 @@ func TestNotifierRunMissingPlatformArchiveOrChecksums(t *testing.T) {
 }
 
 func timePtr(t time.Time) *time.Time { return &t }
+
+// TestNoticeAndInstructionsNameNoNumber checks that the agent text carries no version, no count and no release notes, so the
+// offer stays about fixes and features and does not tell the agent how often it comes back.
+func TestNoticeAndInstructionsNameNoNumber(t *testing.T) {
+	t.Parallel()
+
+	cachePath := cachePathIn(t)
+	if err := WriteCache(cachePath, Cache{CheckedAt: checkNow, Latest: "v1.0.1", URL: "https://github.com/webtile-oss/scrape/releases/tag/v1.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	n := NewNotifier(Options{Enabled: true, Current: "1.0.0", Client: newTestClient(t, &fakeGitHub{}), CachePath: cachePath, Now: func() time.Time { return checkNow }})
+	for name, text := range map[string]string{"notice": n.Notice(), "instructions": n.Instructions()} {
+		if text == "" {
+			t.Fatalf("%s is empty, want the update offer", name)
+		}
+		if strings.ContainsAny(text, "0123456789") || strings.Contains(text, "http") {
+			t.Fatalf("%s = %q, want no number and no link", name, text)
+		}
+		for _, want := range []string{"bug fixes and new features", "update"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%s = %q, want it to contain %q", name, text, want)
+			}
+		}
+	}
+}
