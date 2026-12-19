@@ -58,6 +58,10 @@ type Metadata struct {
 	Description string
 	// Language is the document language tag.
 	Language string
+	// PublishedTime is the page's own publish date (RFC 3339 UTC) from its metadata, or "".
+	PublishedTime string
+	// ModifiedTime is the page's own last-modified date (RFC 3339 UTC) from its metadata, or "".
+	ModifiedTime string
 	// MainContentFallback reports that OnlyMainContent found no main content, or the main-content guard rejected it, and
 	// the full cleaned body was used.
 	MainContentFallback bool

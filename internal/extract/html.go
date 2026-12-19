@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"codeberg.org/readeck/go-readability/v2"
@@ -291,6 +292,7 @@ func readHTMLMetadata(root *html.Node) Metadata {
 	md.Title = firstNonEmpty(textOf(cascadia.Query(root, titleSelector)), attrOf(cascadia.Query(root, ogTitleSelector), "content"))
 	md.Description = firstNonEmpty(attrOf(cascadia.Query(root, descriptionSelector), "content"), attrOf(cascadia.Query(root, ogDescSelector), "content"))
 	md.Language = attrOf(cascadia.Query(root, htmlSelector), "lang")
+	md.PublishedTime, md.ModifiedTime = readDates(root, time.Now())
 	return md
 }
 

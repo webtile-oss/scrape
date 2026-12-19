@@ -94,9 +94,15 @@ type Metadata struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Language    string `json:"language"`
-	SourceURL   string `json:"sourceURL"`
-	URL         string `json:"url"`
-	StatusCode  int    `json:"statusCode"`
+	// PublishedTime and ModifiedTime are the page's own dates (RFC 3339 UTC) from its metadata; omitted when absent.
+	PublishedTime string `json:"publishedTime,omitempty"`
+	ModifiedTime  string `json:"modifiedTime,omitempty"`
+	// LastModified is the HTTP Last-Modified header (RFC 3339 UTC) of a direct HTTP fetch; omitted when absent,
+	// within 10 minutes of the fetch (dynamic pages), or when the browser rendered the page.
+	LastModified string `json:"lastModified,omitempty"`
+	SourceURL    string `json:"sourceURL"`
+	URL          string `json:"url"`
+	StatusCode   int    `json:"statusCode"`
 	// HTTPError reports that the upstream response had an HTTP 4xx or 5xx error status.
 	HTTPError           bool    `json:"httpError"`
 	ContentType         string  `json:"contentType"`

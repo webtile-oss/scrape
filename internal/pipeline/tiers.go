@@ -39,6 +39,8 @@ type page struct {
 	truncated   bool
 	blocked     bool
 	blockReason string
+	// lastModified is the response's Last-Modified header (RFC 3339 UTC), "" when absent or not meaningful.
+	lastModified string
 }
 
 // tier1 fetches the page over HTTP while holding a per-host slot, escalates to the browser when the response asks
@@ -71,6 +73,8 @@ func (p *Pipeline) tier1(ctx context.Context, j job) (*Result, error) {
 		docType:     contentType,
 		body:        resp.Body,
 		engine:      engineHTTP,
+		// Read before any browser render replaces the page; see headerLastModified.
+		lastModified: headerLastModified(resp.Header.Get("Last-Modified"), time.Now()),
 	}
 
 	rateLimitWins := limit.limited && (!challenged || (resp.Status == http.StatusTooManyRequests && !strongChallenged))
@@ -447,6 +451,9 @@ func metadata(target *url.URL, pg page, ex *extract.Result, formats map[string]b
 		Title:               ex.Metadata.Title,
 		Description:         ex.Metadata.Description,
 		Language:            ex.Metadata.Language,
+		LastModified:        pg.lastModified,
+		PublishedTime:       ex.Metadata.PublishedTime,
+		ModifiedTime:        ex.Metadata.ModifiedTime,
 		SourceURL:           target.String(),
 		URL:                 pg.finalURL.String(),
 		StatusCode:          pg.statusCode,
@@ -485,4 +492,15 @@ func shape(formats map[string]bool, ex *extract.Result, meta Metadata) *Result {
 		res.Images = append([]string{}, ex.Images...)
 	}
 	return res
+}
+
+// headerLastModified normalizes an HTTP Last-Modified value to RFC 3339 UTC. Dynamic pages often send
+// the time of the response itself, which says nothing about the content, so values within 10 minutes
+// of now, values in the future and values before 1990 are dropped.
+func headerLastModified(v string, now time.Time) string {
+	t, err := http.ParseTime(strings.TrimSpace(v))
+	if err != nil || t.Year() < 1990 || t.After(now.Add(-10*time.Minute)) {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
