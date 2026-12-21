@@ -25,4 +25,4 @@ AI coding harnesses commonly run multiple concurrent agent sessions or subagents
 - Agents can execute 30–100 URL research storms in a single MCP tool call without blowing up their context window.
 
 ### Negative
-- Auto-starting a background daemon requires careful lockfile, socket-permission (`0600`), and idle-shutdown handling across Linux, macOS, and Windows, which must be covered by dedicated integration tests in Phase 4.
+- Auto-starting a background daemon requires careful lockfile, socket-permission (`0600`), and idle-shutdown handling across Linux, macOS, and Windows, which is covered by dedicated integration tests.

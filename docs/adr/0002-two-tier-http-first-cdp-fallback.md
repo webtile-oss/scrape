@@ -6,7 +6,7 @@
 ## Context
 
 Web scraping tools face a fundamental trade-off:
-- **Browser-first scraping** renders JavaScript unconditionally, but wastes CPU, RAM, bandwidth, and wall time on static HTML, documentation sites, blogs, JSON APIs, PDFs, and XML/RSS feeds—causing severe queue starvation during 20–100 URL agent request storms.
+- **Browser-first scraping** renders JavaScript unconditionally, but wastes CPU, RAM, bandwidth, and wall time on static HTML, documentation sites, blogs, JSON APIs, PDFs, and XML/RSS feeds, causing severe queue starvation during 20–100 URL agent request storms.
 - **HTTP-only scraping** is fast and tiny, but fails on client-rendered SPAs, `<meta refresh>` redirects, and soft JS bot challenges.
 
 Additionally, delegating browser control through an external Node.js automation wrapper introduces extra runtime overhead, redundant network hops, and higher idle memory.

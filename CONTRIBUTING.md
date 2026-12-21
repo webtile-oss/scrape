@@ -39,7 +39,7 @@ Thank you for your interest in contributing to `webtile-scrape` (part of [Webtil
 
 1. Check [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/adr/`](docs/adr/) before proposing large design changes.
 2. For significant architectural changes, open an issue or add a short ADR under `docs/adr/`.
-3. Keep pull requests focused on one logical change with unit tests (co-located `*_test.go` files and local fixtures under `testdata/`—never make unit tests depend on live external websites).
+3. Keep pull requests focused on one logical change with unit tests (co-located `*_test.go` files and local fixtures under `testdata/`; never make unit tests depend on live external websites).
 4. Run the full verification suite before opening a PR:
    ```sh
    gofmt -s -w .
