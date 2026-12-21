@@ -1,6 +1,6 @@
 # Benchmark method: Webtile Scrape against Firecrawl, Crawl4AI and Jina Reader
 
-Measured on 2026-12-06; summary results are in [`results-2026-12-06.json`](results-2026-12-06.json). This pre-release benchmark run took place immediately prior to the final rename to Webtile Scrape (`webtile-scrape`); all commit hashes, image digests, and measured figures are recorded unchanged.
+Measured on 2026-12-06; summary results are in [`results-2026-12-06.json`](results-2026-12-06.json). This benchmark run took place immediately prior to the final rename to Webtile Scrape (`webtile-scrape`); all commit hashes, image digests, and measured figures are recorded unchanged.
 
 ## What is compared
 
@@ -10,11 +10,11 @@ Four self-hosted scrapers, each run alone on the same machine, each scraping the
 |---|---|---|---|
 | `webtile-scrape-auto` | Webtile Scrape | `d5ff271a13fda7007c79c3958453d423664a2c68` (main, which already contains the F1-F5 extraction fixes, merged in `ef0d599`; re-run at `bf5763a`, see below) | `webtile-scrape serve`, default settings (`render: auto`: HTTP first, browser only when a page needs it) |
 | `webtile-scrape-browser` | Webtile Scrape | same | same daemon, every request sets `render: browser` |
-| `firecrawl` | Firecrawl, stock self-hosted | pinned images, see `images.json` | the full `docker compose` stack as shipped (api, Playwright service, Redis, RabbitMQ, Postgres, FoundationDB and its init job) |
+| `firecrawl` | Firecrawl, stock self-hosted | pinned images, see `images.json` (in the private benchmark harness repository) | the full `docker compose` stack as shipped (api, Playwright service, Redis, RabbitMQ, Postgres, FoundationDB and its init job) |
 | `crawl4ai` | Crawl4AI | 0.9.6 | the project's Docker image, stock `config.yml` |
 | `jina` | Jina Reader, open-source branch | `oss` image, pinned by digest | the project's Docker image, stateless, no cache |
 
-Every image is pulled by digest. `images.json` lists them; each run records the image IDs and sizes that were actually used.
+Every image is pulled by digest. `images.json` (in the private benchmark harness repository) lists them; each run records the image IDs and sizes that were actually used.
 
 Nothing in the benchmark calls a hosted service. There are no API keys and no language-model calls.
 
@@ -104,11 +104,11 @@ Five cold runs per row on the mirror, in an order rotated by run number so that 
 
 ## Files
 
-- `urls.json`, `selection.json`, `verify.json`: the page set, how it was chosen, and the mirror check results (in the benchmark harness repository).
-- `images.json`, `firecrawl/docker-compose.yaml`, `docker/`: exactly what was run.
-- `raw/<tier>/<row>/<run>/`: `run.json` (status, notes, image IDs, limits read from the slice, all metrics), `batch/requests.csv` (one line per request), the cgroup sample files, and the run log.
+- `urls.json`, `selection.json`, `verify.json`: the page set, how it was chosen, and the mirror check results (in the private benchmark harness repository).
+- `images.json`, `firecrawl/docker-compose.yaml`, `docker/`: exactly what was run (in the private benchmark harness repository).
+- `raw/<tier>/<row>/<run>/`: `run.json` (status, notes, image IDs, limits read from the slice, all metrics), `batch/requests.csv` (one line per request), the cgroup sample files, and the run log (in the private benchmark harness repository).
 - `results-2026-12-06.json`: the published summary for the 2026-12-06 benchmark run (`schema: webtile-scrape-bench/1`).
-- `cmd/`: the load generator, orchestrator, sampler, capture tool, mirror, checker and summariser, with their tests. `runall.sh` runs the whole matrix.
+- `cmd/`: the load generator, orchestrator, sampler, capture tool, mirror, checker and summariser, with their tests; `runall.sh` runs the whole matrix (in the private benchmark harness repository).
 
 ## Known limits of this benchmark
 
@@ -119,7 +119,7 @@ Five cold runs per row on the mirror, in an order rotated by run number so that 
 
 ## What was run
 
-The measured window ran from 2026-12-06 00:34 to 03:40 UTC on one machine, with every other benchmark-unrelated container on it stopped or paused (unrelated containers on the host) and restored afterwards. Five cold runs of each of the five rows on the mirror, in rotated order, then one live-web run per row. All 30 runs finished; none was aborted. Webtile Scrape was built from `main` at `d5ff271a13fda7007c79c3958453d423664a2c68`; the harness is the commit recorded in `harness-commit.txt` with the summariser change that adds idle anonymous RAM and keeps the measurements of out-of-memory runs.
+The measured window ran from 2026-12-06 00:34 to 03:40 UTC on one machine, with every other benchmark-unrelated container on it stopped or paused (unrelated containers on the host) and restored afterwards. Five cold runs of each of the five rows on the mirror, in rotated order, then one live-web run per row. All 30 runs finished; none was aborted. Webtile Scrape was built from `main` at `d5ff271a13fda7007c79c3958453d423664a2c68`; the harness is the commit recorded in `harness-commit.txt` (in the private benchmark harness repository) with the summariser change that adds idle anonymous RAM and keeps the measurements of out-of-memory runs.
 
 ## Re-run of the Webtile Scrape rows with the page-return fixes
 

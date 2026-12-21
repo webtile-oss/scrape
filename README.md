@@ -24,7 +24,7 @@ Windows, in PowerShell 5.1 or 7:
 irm https://webtile.sh/install.ps1 | iex
 ```
 
-One installer covers every Webtile tool, so it asks which ones you want: Scrape, Focus, Search or Track. It checks each release archive against `checksums.txt`, installs into your user folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\webtile`) and then runs setup, which shows its plan and asks once before it changes anything.
+One installer covers every Webtile tool, so it asks which ones you want: Scrape, Focus or Track. It checks each release archive against `checksums.txt`, installs into your user folder (`~/.local/bin`, or `%LOCALAPPDATA%\Programs\webtile`) and then runs setup, which shows its plan and asks once before it changes anything.
 
 Scripts and agents can skip the questions with `curl -fsSL https://webtile.sh/install | sh -s -- --products scrape --yes`, or on Windows `& ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape -Yes`.
 
@@ -117,7 +117,7 @@ curl -sS http://127.0.0.1:4242/v1/scrape \
 
 ## Measured
 
-Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0` build and default flags. Binary sizes are `stat` byte counts of `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` (matching `make build`, Go 1.27.5) at commit `8ec83df`, cross-compiled for the other targets. Figures marked bench come from a repeatable cgroup v2 benchmark: memory is the scope's `memory.peak`, including the browser process tree, and CPU seconds come from the scope's counters under a background load of about 3. Several memory figures grow with CPU count because extractions run in parallel.
+Measured in-house on Linux with 20 CPUs, Brave as the browser, a `CGO_ENABLED=0` build and default flags. Binary sizes are `stat` byte counts of `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` (matching `make build`, Go 1.27.5) at commit `8ec83df` (`v0.1.0` baseline), cross-compiled for the other targets. Figures marked bench come from a repeatable cgroup v2 benchmark: memory is the scope's `memory.peak`, including the browser process tree, and CPU seconds come from the scope's counters under a background load of about 3. Several memory figures grow with CPU count because extractions run in parallel.
 
 | Workload | Result |
 | --- | --- |
@@ -177,4 +177,4 @@ A hardened systemd user unit is in [`deploy/webtile-scrape.service`](deploy/webt
 
 ## License
 
-MIT. Webtile Scrape is written from scratch by [Webtile](https://webtile.sh) and depends only on MIT, BSD and Apache-2.0 licensed modules. See [LICENSE](LICENSE).
+MIT. Webtile Scrape is written from scratch by [Webtile Studios](https://webtile.sh) and depends only on MIT, BSD and Apache-2.0 licensed modules. See [LICENSE](LICENSE).

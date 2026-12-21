@@ -1,0 +1,42 @@
+name: Bug report
+description: Report unexpected behavior or a crash in webtile-scrape.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities in public issues. See [SECURITY.md](../../SECURITY.md) for private reporting instructions.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the command, HTTP request, or MCP tool call and flags used (redact any tokens or private URLs).
+      placeholder: |
+        webtile-scrape scrape https://example.com --render auto --json
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Version and environment
+      description: Output of `webtile-scrape version`, OS/architecture, and browser binary if relevant.
+      placeholder: |
+        webtile-scrape version:
+        OS / arch:
+        Browser (if Tier 2):
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      render: text
+    validations:
+      required: false

@@ -18,7 +18,7 @@ Core security invariants (detailed in [`docs/SECURITY_AND_EGRESS.md`](docs/SECUR
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-Once the public repository is published on GitHub:
+To report a vulnerability:
 
 1. Use **GitHub Private Vulnerability Reporting** under the repository's **Security → Advisories → Report a vulnerability** tab, or email `hello@webtile.sh`.
 2. Include a clear description of the vulnerability, reproduction steps or a minimal proof of concept, affected version/commit, and potential impact.

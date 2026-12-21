@@ -52,12 +52,6 @@ param(
             Summary = 'Single-binary LSP code intelligence and native MCP server.'
         },
         [pscustomobject]@{
-            Id      = 'search'
-            Binary  = 'webtile-search'
-            Repo    = 'webtile-oss/search'
-            Summary = 'Single-binary web and vertical search engine and native MCP server.'
-        },
-        [pscustomobject]@{
             Id      = 'track'
             Binary  = 'webtile-track'
             Repo    = 'webtile-oss/track'
@@ -525,8 +519,8 @@ param(
         Write-Output ''
         Write-Output 'Re-run with -Products <list|all> (or set $env:PRODUCTS):'
         Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -List'
-        Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products search -Yes'
-        Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape,search -Yes'
+        Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape -Yes'
+        Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -Products scrape,focus -Yes'
         Write-Output '  & ([scriptblock]::Create((irm https://webtile.sh/install.ps1))) -All -Yes'
     }
 
@@ -869,7 +863,7 @@ param(
                 Write-Output ('  {0}) {1,-8} - {2} ({3})' -f ($i + 1), $item.Id, $item.Summary, $item.Binary)
             }
             Write-Output '  a) all      - Install all Webtile products'
-            $answer = Read-Host 'Select products by number, name, or "all" (comma-separated, e.g. 1,3 or search)'
+            $answer = Read-Host 'Select products by number, name, or "all" (comma-separated, e.g. 1,3 or scrape)'
             $trimmed = ''
             if ($null -ne $answer) { $trimmed = $answer.Trim().ToLowerInvariant() }
             if ($trimmed -eq '' -or $trimmed -eq 'q' -or $trimmed -eq 'quit') {

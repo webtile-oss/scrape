@@ -9,10 +9,10 @@
 # Usage:
 #   curl -fsSL https://webtile.sh/install | sh
 #   curl -fsSL https://webtile.sh/install | sh -s -- --list
-#   curl -fsSL https://webtile.sh/install | sh -s -- --products search --yes
-#   curl -fsSL https://webtile.sh/install | sh -s -- --products scrape,search --yes --harness claude
+#   curl -fsSL https://webtile.sh/install | sh -s -- --products scrape --yes
+#   curl -fsSL https://webtile.sh/install | sh -s -- --products scrape,focus --yes --harness claude
 #   curl -fsSL https://webtile.sh/install | sh -s -- --all --yes
-#   curl -fsSL https://webtile.sh/install | sh -s -- --uninstall search --yes
+#   curl -fsSL https://webtile.sh/install | sh -s -- --uninstall scrape --yes
 #
 # Exit codes:
 #   0  All selected binaries installed and verified, and setup succeeded (or was skipped cleanly).
@@ -27,7 +27,6 @@ set -eu
 WEBTILE_CATALOG='
 scrape|webtile-scrape|webtile-oss/scrape|Single-binary web scraper and native MCP server.
 focus|webtile-focus|webtile-oss/focus|Single-binary LSP code intelligence and native MCP server.
-search|webtile-search|webtile-oss/search|Single-binary web and vertical search engine and native MCP server.
 track|webtile-track|webtile-oss/track|Single-binary codebase bug-pattern memory and native MCP server.
 '
 
@@ -69,7 +68,7 @@ Usage: webtile-install.sh [install flags] [setup flags]
 
 Install flags:
   --list                   List available Webtile products and exit
-  --products <csv|all>     Products to install (for example: search, scrape,search, all)
+  --products <csv|all>     Products to install (for example: scrape, scrape,focus, all)
   --all                    Shortcut for --products all
   --uninstall <csv|all>    Uninstall selected Webtile products cleanly
   --dir <path>             Destination directory (overrides INSTALL_DIR; default: ~/.local/bin)
@@ -578,7 +577,7 @@ prompt_products_tty() {
     printf '  %d) %-8s - %s (%s)\n' "$pt_idx" "$pt_id" "$pt_summary" "$pt_bin" > /dev/tty
   done
   printf '  a) %-8s - Install all Webtile products\n' "all" > /dev/tty
-  printf 'Select products by number, name, or "all" (comma-separated, e.g. 1,3 or search): ' > /dev/tty
+  printf 'Select products by number, name, or "all" (comma-separated, e.g. 1,3 or scrape): ' > /dev/tty
   pt_answer=""
   if ! IFS= read -r pt_answer < /dev/tty; then
     printf '\nno products selected; nothing installed\n' >&2
@@ -601,8 +600,8 @@ print_non_interactive_guidance() {
 
 Re-run with --products <list|all> (or set PRODUCTS=...):
   curl -fsSL https://webtile.sh/install | sh -s -- --list
-  curl -fsSL https://webtile.sh/install | sh -s -- --products search --yes
-  curl -fsSL https://webtile.sh/install | sh -s -- --products scrape,search --yes
+  curl -fsSL https://webtile.sh/install | sh -s -- --products scrape --yes
+  curl -fsSL https://webtile.sh/install | sh -s -- --products scrape,focus --yes
   curl -fsSL https://webtile.sh/install | sh -s -- --all --yes
 EOF
 }
@@ -788,7 +787,7 @@ while [ "$ARG_COUNT" -gt 0 ]; do
       RAW_PRODUCTS="${RAW_PRODUCTS:+$RAW_PRODUCTS,}all"
       ;;
     --products)
-      [ "$ARG_COUNT" -gt 0 ] || die_usage "--products requires a value (for example --products search or --products all)"
+      [ "$ARG_COUNT" -gt 0 ] || die_usage "--products requires a value (for example --products scrape or --products all)"
       val=$1
       shift
       ARG_COUNT=$((ARG_COUNT - 1))
