@@ -1,8 +1,8 @@
 <a href="https://webtile.sh/scrape/">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
-    <img alt="Webtile Scrape. Web pages to clean Markdown for AI agents, up to 100 URLs in one call. A highlight moves down a web page, and its text and pictures lift off into a Markdown card for the agent, while the navigation, the ad and the cookie banner stay behind." src="docs/assets/banner-light.svg" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.gif">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.gif">
+    <img alt="Webtile Scrape: web pages to clean Markdown for AI agents. A Bayer-dithered open hand holds a single yellow river stone with slow concentric ripples." src="docs/assets/banner-light.gif" width="100%">
   </picture>
 </a>
 
@@ -178,3 +178,14 @@ A hardened systemd user unit is in [`deploy/webtile-scrape.service`](deploy/webt
 ## License
 
 MIT. Webtile Scrape is written from scratch by [Webtile Studios](https://webtile.sh) and depends only on MIT, BSD and Apache-2.0 licensed modules. See [LICENSE](LICENSE).
+
+<p>
+  <a href="https://webtile.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/studio-mark-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="docs/assets/studio-mark-light.svg">
+      <img alt="Webtile Studios" src="docs/assets/studio-mark-light.svg" height="16" align="absmiddle">
+    </picture>
+    &nbsp;<strong>Webtile Studios</strong>
+  </a>
+</p>
